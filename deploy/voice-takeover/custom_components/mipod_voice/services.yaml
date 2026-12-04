@@ -1,0 +1,3 @@
+clear_conversations:
+  name: 清除對話紀錄
+  description: 清除已保存的小愛對話文字紀錄。

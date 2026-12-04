@@ -1,0 +1,44 @@
+name: mipod-core
+
+services:
+  core:
+    image: mipod-core:local
+    command:
+      - --database
+      - /var/lib/mipod-core/core.sqlite3
+      - --bind-host
+      - 0.0.0.0
+      - --port
+      - "18765"
+      - --allowed-host
+      - "${MIPOD_CORE_ALLOWED_HOST:?Set the single accepted Host value}"
+      - --allowed-origin
+      - "${MIPOD_CORE_ALLOWED_ORIGIN:?Set the single accepted Origin value}"
+      - --mode
+      - "${MIPOD_CORE_MODE:?Set MIPOD_CORE_MODE to local or tls}"
+      - --auth-mode
+      - "${MIPOD_CORE_AUTH_MODE:-password}"
+    ports:
+      - "127.0.0.1:18765:18765"
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - mipod_core_data:/var/lib/mipod-core
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  mipod_core_data:

@@ -1,0 +1,212 @@
+--- a/mipod_core/http_server.py
++++ b/mipod_core/http_server.py
+@@ -9,11 +9,13 @@
+ from __future__ import annotations
+ 
+ import argparse
++import http.client
+ import hmac
+ import json
+ import os
+ import re
+ import sqlite3
++from email.message import Message
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ from typing import Any
+@@ -58,6 +60,13 @@
+ _IF_MATCH_RE = re.compile(r'"([1-9][0-9]*)"\Z')
+ _DECIMAL_RE = re.compile(r"[0-9]+\Z")
+ _BUSY_TIMEOUT_SECONDS = 30
++ASR_REQUEST_LIMIT = 2_100_000
++ASR_RESPONSE_LIMIT = 64 * 1024
++ASR_UPSTREAM_TIMEOUT_SECONDS = 65
++ASR_CLIENT_TIMEOUT_SECONDS = 75
++ASR_UPSTREAM_PATH = "/api/mipod_voice/v1/audio/transcriptions"
++_ASR_BEARER_RE = re.compile(r"Bearer [\x21-\x7e]{1,256}\Z")
++_ASR_BOUNDARY_RE = re.compile(r"[0-9A-Za-z'()+_,./:=? -]{1,70}\Z")
+ _STATIC_ASSETS = {
+     "/": ("index.html", "text/html; charset=utf-8"),
+     "/assets/app.css": ("app.css", "text/css; charset=utf-8"),
+@@ -78,6 +87,35 @@
+     "observed_from": None,
+     "observed_at": None,
+ }
++
++
++def _new_asr_connection() -> http.client.HTTPConnection:
++    """Open a direct connection to the fixed HA service on the Docker network."""
++
++    return http.client.HTTPConnection(
++        "homeassistant", 8123, timeout=ASR_UPSTREAM_TIMEOUT_SECONDS
++    )
++
++
++def _valid_asr_content_type(value: str) -> bool:
++    """Accept only one multipart/form-data boundary parameter."""
++
++    if len(value) > 256:
++        return False
++    message = Message()
++    message["Content-Type"] = value
++    if message.get_content_type().lower() != "multipart/form-data":
++        return False
++    parameters = message.get_params()
++    if parameters is None or len(parameters) != 2:
++        return False
++    name, boundary = parameters[1]
++    return (
++        name.lower() == "boundary"
++        and isinstance(boundary, str)
++        and not boundary.endswith(" ")
++        and _ASR_BOUNDARY_RE.fullmatch(boundary) is not None
++    )
+ 
+ 
+ class CoreHTTPServer(ThreadingHTTPServer):
+@@ -289,7 +327,9 @@
+         except ValueError:
+             return ""
+ 
+-    def _request_content_length(self) -> tuple[int | None, bool]:
++    def _request_content_length(
++        self, limit: int = JSON_BODY_LIMIT
++    ) -> tuple[int | None, bool]:
+         """Return (length, valid framing); None means no Content-Length."""
+ 
+         if self._header_values("Transfer-Encoding"):
+@@ -303,10 +343,11 @@
+         if _DECIMAL_RE.fullmatch(raw) is None:
+             return None, False
+         normalized = raw.lstrip("0") or "0"
+-        # Any decimal larger than five significant digits exceeds the body
+-        # limit, so avoid converting unbounded header input to an integer.
+-        if len(normalized) > 5:
+-            return 100000, True
++        limit_text = str(limit)
++        if len(normalized) > len(limit_text) or (
++            len(normalized) == len(limit_text) and normalized > limit_text
++        ):
++            return limit + 1, True
+         return int(normalized), True
+ 
+     def _read_login_body(self) -> tuple[bytes, int | None]:
+@@ -328,12 +369,20 @@
+             self.close_connection = True
+         return body, length
+ 
+-    def _read_bounded_body(self, limit: int = JSON_BODY_LIMIT) -> tuple[bytes, int | None]:
+-        length, valid = self._request_content_length()
++    def _read_bounded_body(
++        self,
++        limit: int = JSON_BODY_LIMIT,
++        *,
++        require_length: bool = False,
++    ) -> tuple[bytes, int | None]:
++        length, valid = self._request_content_length(limit=limit)
+         if not valid:
+             self.close_connection = True
+             raise HttpAuthError(400, "invalid_request")
+         if length is None:
++            if require_length:
++                self.close_connection = True
++                raise HttpAuthError(400, "invalid_request")
+             return b"", None
+         if length > limit:
+             self.close_connection = True
+@@ -417,6 +466,10 @@
+                 self._send_method_not_allowed("GET, HEAD")
+             return
+ 
++        if path == ASR_UPSTREAM_PATH:
++            self._dispatch_voice_asr(method)
++            return
++
+         if path == '/api/mipod_voice/ledger/voice':
+             self._dispatch_ledger_voice(method)
+             return
+@@ -430,6 +483,84 @@
+             return
+ 
+         self._send_json(404, {"error": "not_found"})
++
++    def _dispatch_voice_asr(self, method: str) -> None:
++        authorization = self._one_header("Authorization")
++        if authorization is None or _ASR_BEARER_RE.fullmatch(authorization) is None:
++            self._send_json(401, {"error": "unauthorized"})
++            return
++        if method != "POST":
++            self._send_method_not_allowed("POST")
++            return
++
++        try:
++            has_query = bool(urlsplit(self.path).query)
++        except ValueError:
++            self._send_json(400, {"error": "invalid_request"})
++            return
++        if has_query:
++            self._send_json(400, {"error": "invalid_request"})
++            return
++
++        content_type = self._one_header("Content-Type")
++        if content_type is None or not _valid_asr_content_type(content_type):
++            self._send_json(400, {"error": "invalid_request"})
++            return
++
++        self.connection.settimeout(ASR_CLIENT_TIMEOUT_SECONDS)
++        try:
++            body, length = self._read_bounded_body(
++                limit=ASR_REQUEST_LIMIT, require_length=True
++            )
++            if length is None or length == 0:
++                raise HttpAuthError(400, "invalid_request")
++        except HttpAuthError as error:
++            self._send_auth_error(error)
++            return
++
++        connection: http.client.HTTPConnection | None = None
++        upstream_status = 503
++        transcript: str | None = None
++        try:
++            connection = _new_asr_connection()
++            connection.putrequest(
++                "POST", ASR_UPSTREAM_PATH, skip_host=True, skip_accept_encoding=True
++            )
++            connection.putheader("Host", "homeassistant:8123")
++            connection.putheader("Connection", "close")
++            connection.putheader("Content-Length", str(len(body)))
++            connection.putheader("Authorization", authorization)
++            connection.putheader("Content-Type", content_type)
++            connection.putheader("Accept", "application/json")
++            connection.endheaders(body)
++            response = connection.getresponse()
++            if response.status == 401:
++                upstream_status = 401
++            elif response.status == 200:
++                raw_response = response.read(ASR_RESPONSE_LIMIT + 1)
++                if len(raw_response) <= ASR_RESPONSE_LIMIT:
++                    try:
++                        payload = json.loads(raw_response.decode("utf-8"))
++                    except (UnicodeDecodeError, json.JSONDecodeError):
++                        payload = None
++                    if isinstance(payload, dict) and isinstance(payload.get("text"), str):
++                        transcript = payload["text"]
++                        upstream_status = 200
++        except (OSError, http.client.HTTPException, ValueError, RecursionError):
++            upstream_status = 503
++        finally:
++            if connection is not None:
++                try:
++                    connection.close()
++                except OSError:
++                    pass
++
++        if upstream_status == 200 and transcript is not None:
++            self._send_json(200, {"text": transcript})
++        elif upstream_status == 401:
++            self._send_json(401, {"error": "unauthorized"})
++        else:
++            self._send_json(503, {"error": "asr_unavailable"})
+ 
+     def _dispatch_conversation_voice(self, method: str) -> None:
+         backend = getattr(self.server, 'local_conversations', None)

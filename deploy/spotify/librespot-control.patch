@@ -1,0 +1,1071 @@
+diff --git a/connect/src/model.rs b/connect/src/model.rs
+index 3bb1b14..fe37495 100644
+--- a/connect/src/model.rs
++++ b/connect/src/model.rs
+@@ -9,6 +9,7 @@ use std::ops::Deref;
+ pub struct LoadRequest {
+     pub(super) context: PlayContext,
+     pub(super) options: LoadRequestOptions,
++    pub(super) output_context: Option<crate::playback::audio_backend::OutputContext>,
+ }
+ 
+ impl Deref for LoadRequest {
+@@ -83,6 +84,12 @@ impl From<ContextPlayerOptionOverrides> for Options {
+ }
+ 
+ impl LoadRequest {
++    /// Bind this context and its automatic continuation to one output request.
++    pub fn with_output_context(mut self, context: crate::playback::audio_backend::OutputContext) -> Self {
++        self.output_context = Some(context);
++        self
++    }
++
+     /// Create a load request from a `context_uri`
+     ///
+     /// For supported `context_uri` see [`SpClient::get_context`](librespot_core::spclient::SpClient::get_context)
+@@ -93,6 +100,7 @@ impl LoadRequest {
+         Self {
+             context: PlayContext::Uri(context_uri),
+             options,
++            output_context: None,
+         }
+     }
+ 
+@@ -104,6 +112,7 @@ impl LoadRequest {
+         Self {
+             context: PlayContext::Tracks(tracks),
+             options,
++            output_context: None,
+         }
+     }
+ }
+@@ -171,6 +180,16 @@ pub(super) enum SpircPlayStatus {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn output_context_is_request_scoped_and_redacted() {
++        let context = crate::playback::audio_backend::OutputContext::new("private-parent".into()).unwrap();
++        let load = LoadRequest::from_tracks(vec!["spotify:track:test".into()], LoadRequestOptions::default()).with_output_context(context.clone());
++        assert_eq!(load.clone().output_context, Some(context));
++        assert!(!format!("{load:?}").contains("private-parent"));
++        assert!(LoadRequest::from_context_uri("spotify:playlist:test".into(), LoadRequestOptions::default()).output_context.is_none());
++        assert!(LoadRequest::from_tracks(vec![], LoadRequestOptions::default()).output_context.is_none());
++    }
++
+     fn skip_to(json: &str) -> Result<PlayingTrack, ()> {
+         serde_json::from_str::<SkipTo>(json).unwrap().try_into()
+     }
+diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
+index 947f858..cd88f22 100644
+--- a/connect/src/spirc.rs
++++ b/connect/src/spirc.rs
+@@ -13,6 +13,7 @@ use crate::{
+     },
+     model::{LoadRequest, PlayingTrack, SpircPlayStatus},
+     playback::{
++        audio_backend::OutputContext,
+         mixer::Mixer,
+         player::{Player, PlayerEvent, PlayerEventChannel, QueueTrack},
+     },
+@@ -42,7 +43,7 @@ use std::{
+     time::{Duration, SystemTime, UNIX_EPOCH},
+ };
+ use thiserror::Error;
+-use tokio::{sync::mpsc, time::sleep};
++use tokio::{sync::{mpsc, oneshot}, time::sleep};
+ 
+ #[derive(Debug, Error)]
+ enum SpircError {
+@@ -79,6 +80,7 @@ struct SpircTask {
+ 
+     play_request_id: Option<u64>,
+     play_status: SpircPlayStatus,
++    output_context: Option<OutputContext>,
+ 
+     connection_id_update: BoxedStreamResult<String>,
+     connect_state_update: BoxedStreamResult<ClusterUpdate>,
+@@ -119,6 +121,8 @@ static SPIRC_COUNTER: AtomicUsize = AtomicUsize::new(0);
+ #[derive(Debug)]
+ enum SpircCommand {
+     Play,
++    PlayWithOutputContext { context: OutputContext, reply: oneshot::Sender<Result<(), Error>> },
++    StopWithOutputContext { context: OutputContext, reply: oneshot::Sender<Result<(), Error>> },
+     PlayPause,
+     Pause,
+     Prev,
+@@ -137,6 +141,13 @@ enum SpircCommand {
+     Load(LoadRequest),
+     AddToQueue(SpotifyUri),
+     ClearQueue,
++    EditQueue {
++        context: String,
++        current: Option<QueueTrack>,
++        expected: Vec<QueueTrack>,
++        order: Vec<usize>,
++        reply: oneshot::Sender<Result<(), Error>>,
++    },
+ }
+ 
+ const CONTEXT_FETCH_THRESHOLD: usize = 2;
+@@ -238,6 +249,7 @@ impl Spirc {
+ 
+             play_request_id: None,
+             play_status: SpircPlayStatus::Stopped,
++            output_context: None,
+ 
+             connection_id_update,
+             connect_state_update,
+@@ -387,11 +399,22 @@ impl Spirc {
+         Ok(self.commands.send(SpircCommand::SetPosition(position_ms))?)
+     }
+ 
+-    /// Load a new context and replace the current.
+-    ///
+-    /// Does nothing if we are not the active device.
+-    ///
+-    /// Does not overwrite the queue.
++    /// Resume only the playback bound to this exact output context.
++    pub async fn play_with_output_context(&self, context: OutputContext) -> Result<(), Error> {
++        let (reply, receive) = oneshot::channel();
++        self.commands.send(SpircCommand::PlayWithOutputContext { context, reply })?;
++        receive.await.map_err(|_| Error::unavailable("playback owner stopped"))?
++    }
++
++    /// Stop and clear only the playback belonging to this exact output context.
++    /// An already cleared context is an idempotent success; another owner is preserved.
++    pub async fn stop_with_output_context(&self, context: OutputContext) -> Result<(), Error> {
++        let (reply, receive) = oneshot::channel();
++        self.commands.send(SpircCommand::StopWithOutputContext { context, reply })?;
++        receive.await.map_err(|_| Error::unavailable("playback owner stopped"))?
++    }
++
++    /// Load a new context and replace the current while active.
+     pub fn load(&self, command: LoadRequest) -> Result<(), Error> {
+         Ok(self.commands.send(SpircCommand::Load(command))?)
+     }
+@@ -425,6 +448,14 @@ impl Spirc {
+         Ok(self.commands.send(SpircCommand::ClearQueue)?)
+     }
+ 
++    /// Apply a remove/reorder operation only if the observed queue still matches.
++    /// The actor checks and updates atomically; a duplicate URI remains a separate item.
++    pub async fn edit_queue(&self, context: String, current: Option<QueueTrack>, expected: Vec<QueueTrack>, order: Vec<usize>) -> Result<(), Error> {
++        let (reply, receive) = oneshot::channel();
++        self.commands.send(SpircCommand::EditQueue { context, current, expected, order, reply })?;
++        receive.await.map_err(|_| Error::unavailable("queue owner stopped"))?
++    }
++
+     /// Disconnects the current device and pauses the playback according the value.
+     ///
+     /// Does nothing if we are not the active device.
+@@ -709,6 +740,17 @@ impl SpircTask {
+     }
+ 
+     async fn handle_command(&mut self, cmd: SpircCommand) -> Result<(), Error> {
++        if self.output_context.is_some() && !matches!(&cmd,
++            SpircCommand::Load(_) | SpircCommand::PlayWithOutputContext { .. } | SpircCommand::StopWithOutputContext { .. } | SpircCommand::Pause | SpircCommand::Shutdown
++            | SpircCommand::Disconnect { .. } | SpircCommand::SetVolume(_)
++            | SpircCommand::VolumeUp | SpircCommand::VolumeDown) {
++            if let SpircCommand::EditQueue { reply, .. } = cmd {
++                let _ = reply.send(Err(Error::failed_precondition("alarm output owns playback")));
++                return Ok(());
++            }
++            return Err(Error::failed_precondition("alarm output owns playback"));
++        }
++
+         trace!("Received SpircCommand::{cmd:?}");
+         match cmd {
+             SpircCommand::Shutdown => {
+@@ -736,6 +778,37 @@ impl SpircTask {
+             SpircCommand::Transfer(..) | SpircCommand::Activate => {
+                 warn!("SpircCommand::{cmd:?} will be ignored while already active")
+             }
++            SpircCommand::PlayWithOutputContext { context, reply } => {
++                let result = if !self.connect_state.is_active() || self.output_context.as_ref() != Some(&context) {
++                    Err(Error::failed_precondition("output request changed or inactive"))
++                } else {
++                    self.handle_play();
++                    Ok(())
++                };
++                let _ = reply.send(result);
++            }
++            SpircCommand::StopWithOutputContext { context, reply } => {
++                let result = output_context_cleanup(self.output_context.as_ref(), &context).map(|stop| {
++                    if stop { self.handle_stop(); }
++                });
++                let _ = reply.send(result);
++            }
++            SpircCommand::EditQueue { context, current, expected, order, reply } => {
++                let player = self.connect_state.player();
++                let observed_current = player.track.as_ref().map(|t| QueueTrack { uri: t.uri.clone(), provider: t.provider.clone() });
++                let observed: Vec<_> = player.next_tracks.iter().map(|t| QueueTrack { uri: t.uri.clone(), provider: t.provider.clone() }).collect();
++                let valid_order = valid_queue_order(&observed, &order);
++                if !self.connect_state.is_active() || context != *self.connect_state.context_uri()
++                    || observed_current != current || observed != expected || !valid_order {
++                    let _ = reply.send(Err(Error::failed_precondition("queue changed; refresh before editing")));
++                    return Ok(());
++                }
++                let tracks = order.into_iter().map(|i| player.next_tracks[i].clone()).collect();
++                self.connect_state.set_next_tracks(tracks);
++                self.connect_state.update_queue_revision();
++                self.emit_set_queue_event();
++                let _ = reply.send(Ok(()));
++            }
+             _ if !self.connect_state.is_active() => {
+                 warn!("SpircCommand::{cmd:?} will be ignored while Not Active")
+             }
+@@ -1056,6 +1129,9 @@ impl SpircTask {
+     async fn handle_request(&mut self, request: Request) -> Result<(), Error> {
+         use Command::*;
+ 
++        if self.output_context.is_some() && !matches!(&request.command, Pause(_)) {
++            return Err(Error::failed_precondition("alarm output owns playback"));
++        }
+         match request.command {
+             // errors and unknown commands
+             Transfer(transfer) if transfer.data.is_none() => {
+@@ -1121,6 +1197,7 @@ impl SpircTask {
+                 self.handle_load(
+                     LoadRequest {
+                         context,
++                        output_context: None,
+                         options: LoadRequestOptions {
+                             start_playing: true,
+                             seek_to: play.options.seek_to.unwrap_or_default(),
+@@ -1181,6 +1258,9 @@ impl SpircTask {
+     }
+ 
+     fn handle_transfer(&mut self, mut transfer: TransferState) -> Result<(), Error> {
++        if self.output_context.is_some() {
++            return Err(Error::failed_precondition("alarm output owns playback"));
++        }
+         let mut ctx_uri = match transfer.current_session.context.uri {
+             None => Err(SpircError::NoUri("transfer context"))?,
+             // can apparently happen when a state is transferred and was started with "uris" via the api
+@@ -1319,6 +1399,7 @@ impl SpircTask {
+     }
+ 
+     fn handle_stop(&mut self) {
++        self.output_context = None;
+         self.player.stop();
+         self.connect_state.update_position(0, self.now_ms());
+         self.connect_state.clear_next_tracks();
+@@ -1363,6 +1444,10 @@ impl SpircTask {
+         page: Option<ContextPage>,
+         fallback_index: Option<usize>,
+     ) -> Result<(), Error> {
++        if self.output_context != cmd.output_context {
++            self.player.stop();
++        }
++        self.output_context = cmd.output_context.clone();
+         self.connect_state
+             .reset_context(if let PlayContext::Uri(ref uri) = cmd.context {
+                 ResetContext::WhenDifferent(uri)
+@@ -1428,6 +1513,9 @@ impl SpircTask {
+             self.connect_state.set_shuffle(options.shuffle);
+             self.connect_state.set_repeat_context(options.repeat);
+             self.connect_state.set_repeat_track(options.repeat_track);
++            // Report actual applied load options to local observers as well.
++            self.player.emit_shuffle_changed_event(self.connect_state.shuffling_context());
++            self.player.emit_repeat_changed_event(self.connect_state.repeat_context(),self.connect_state.repeat_track());
+         }
+ 
+         if matches!(cmd_options.context_options, Some(LoadContextOptions::Options(ref o)) if o.shuffle)
+@@ -1895,7 +1983,7 @@ impl SpircTask {
+ 
+         let current_uri = self.connect_state.current_track(|t| &t.uri);
+         let id = SpotifyUri::from_uri(current_uri)?;
+-        self.player.load(id, start_playing, position_ms);
++        self.player.load_with_output_context(id, start_playing, position_ms, self.output_context.clone());
+ 
+         self.connect_state
+             .update_position(position_ms, self.now_ms());
+@@ -1950,3 +2038,58 @@ impl Drop for SpircTask {
+         debug!("drop Spirc[{}]", self.spirc_id);
+     }
+ }
++
++// Preserve Connect context delimiters while editing distinct queue occurrences.
++fn valid_queue_order(tracks: &[QueueTrack], order: &[usize]) -> bool {
++    if order.len() > tracks.len()
++        || order.iter().any(|i| *i >= tracks.len())
++        || order.iter().collect::<std::collections::HashSet<_>>().len() != order.len() {
++        return false;
++    }
++    let boundaries: Vec<_> = tracks.iter().enumerate()
++        .filter_map(|(i, t)| (t.uri == "spotify:delimiter").then_some(i)).collect();
++    if boundaries.iter().any(|i| !order.contains(i)) { return false; }
++    let mut segment = 0;
++    for &index in order {
++        if tracks[index].uri == "spotify:delimiter" {
++            if boundaries.get(segment) != Some(&index) { return false; }
++            segment += 1;
++        } else if boundaries.iter().filter(|&&i| i < index).count() != segment {
++            return false;
++        }
++    }
++    true
++}
++
++fn output_context_cleanup(current: Option<&OutputContext>, requested: &OutputContext) -> Result<bool, Error> {
++    match current {
++        None => Ok(false),
++        Some(current) if current == requested => Ok(true),
++        Some(_) => Err(Error::failed_precondition("output request changed")),
++    }
++}
++
++#[cfg(test)]
++mod mipod_queue_tests {
++    use super::*;
++    #[test]
++    fn alarm_cleanup_stops_only_its_exact_context_and_retry_preserves_normal_playback() {
++        let original=OutputContext::new("original".into()).unwrap();
++        let replacement=OutputContext::new("replacement".into()).unwrap();
++        assert!(output_context_cleanup(Some(&original), &original).unwrap());
++        assert!(output_context_cleanup(Some(&replacement), &original).is_err());
++        assert!(!output_context_cleanup(None, &original).unwrap());
++        assert!(!output_context_cleanup(None, &original).unwrap());
++    }
++    #[test]
++    fn edit_preserves_context_boundaries_and_duplicate_occurrences() {
++        let tracks: Vec<_> = ["same", "same", "spotify:delimiter", "other", "last"]
++            .iter().map(|uri| QueueTrack { uri: (*uri).into(), provider: "queue".into() }).collect();
++        for order in [vec![1, 0, 2, 4, 3], vec![2], vec![0, 2, 4]] {
++            assert!(valid_queue_order(&tracks, &order));
++        }
++        for order in [vec![], vec![0, 1, 3], vec![3, 2, 0], vec![0, 0, 2], vec![5, 2]] {
++            assert!(!valid_queue_order(&tracks, &order));
++        }
++    }
++}
+diff --git a/playback/src/audio_backend/mod.rs b/playback/src/audio_backend/mod.rs
+index f8f43e3..b9821d9 100644
+--- a/playback/src/audio_backend/mod.rs
++++ b/playback/src/audio_backend/mod.rs
+@@ -23,7 +23,36 @@ pub trait Open {
+     fn open(_: Option<String>, format: AudioFormat) -> Self;
+ }
+ 
++/// Opaque, per-load handoff. Never include its contents in logs or process arguments.
++#[derive(Clone, PartialEq, Eq)]
++pub struct OutputContext(String);
++impl OutputContext {
++    pub fn new(value: String) -> SinkResult<Self> {
++        if value.is_empty() || value.len() > 1024 || value.contains('\0') {
++            return Err(SinkError::InvalidParams("invalid output context".into()));
++        }
++        Ok(Self(value))
++    }
++    pub(super) fn as_str(&self) -> &str {
++        &self.0
++    }
++}
++impl std::fmt::Debug for OutputContext {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("OutputContext([redacted])")
++    }
++}
++
+ pub trait Sink {
++    fn set_output_context(&mut self, context: Option<OutputContext>) -> SinkResult<()> {
++        if context.is_some() {
++            return Err(SinkError::InvalidParams(
++                "output context unsupported".into(),
++            ));
++        }
++        Ok(())
++    }
++
+     fn start(&mut self) -> SinkResult<()> {
+         Ok(())
+     }
+diff --git a/playback/src/audio_backend/subprocess.rs b/playback/src/audio_backend/subprocess.rs
+index c624718..10bbf57 100644
+--- a/playback/src/audio_backend/subprocess.rs
++++ b/playback/src/audio_backend/subprocess.rs
+@@ -1,4 +1,4 @@
+-use super::{Open, Sink, SinkAsBytes, SinkError, SinkResult};
++use super::{Open, OutputContext, Sink, SinkAsBytes, SinkError, SinkResult};
+ use crate::config::AudioFormat;
+ use crate::convert::Converter;
+ use crate::decoder::AudioPacket;
+@@ -22,9 +22,6 @@ enum SubprocessError {
+         e: shell_words::ParseError,
+     },
+ 
+-    #[error("<SubprocessSink> Failed to Flush the Subprocess, {0}")]
+-    FlushFailure(std::io::Error),
+-
+     #[error("<SubprocessSink> Failed to Kill the Subprocess, {0}")]
+     KillFailure(std::io::Error),
+ 
+@@ -49,9 +46,7 @@ impl From<SubprocessError> for SinkError {
+         use SubprocessError::*;
+         let es = e.to_string();
+         match e {
+-            FlushFailure(_) | KillFailure(_) | WaitFailure(_) | OnWrite(_) | WriteZero => {
+-                SinkError::OnWrite(es)
+-            }
++            KillFailure(_) | WaitFailure(_) | OnWrite(_) | WriteZero => SinkError::OnWrite(es),
+             SpawnFailure { .. } => SinkError::ConnectionRefused(es),
+             MissingCommand | InvalidArgs { .. } => SinkError::InvalidParams(es),
+             NoChild | NoStdin => SinkError::NotConnected(es),
+@@ -63,6 +58,11 @@ pub struct SubprocessSink {
+     shell_command: Option<String>,
+     child: Option<Child>,
+     format: AudioFormat,
++    last_report: std::time::Instant,
++    bytes_written: u64,
++    peak: u16,
++    coordinated_output: bool,
++    output_context: Option<OutputContext>,
+ }
+ 
+ impl Open for SubprocessSink {
+@@ -80,64 +80,187 @@ impl Open for SubprocessSink {
+             shell_command,
+             child: None,
+             format,
++            last_report: std::time::Instant::now(),
++            bytes_written: 0,
++            peak: 0,
++            coordinated_output: false,
++            output_context: None,
+         }
+     }
+ }
+ 
++const OUTPUT_CONTEXT_ENV: &str = "MIPOD_SPOTIFY_OUTPUT_CONTEXT";
++
++fn output_command(
++    program: &str,
++    args: &[String],
++    context: Option<&OutputContext>,
++) -> SinkResult<Command> {
++    if context.is_some()
++        && (program != "/data/mipod/spotify/mipod-source-output" || !args.is_empty())
++    {
++        return Err(SinkError::InvalidParams(
++            "output context requires fixed supervisor".into(),
++        ));
++    }
++    let mut command = Command::new(program);
++    command
++        .args(args)
++        .stdin(Stdio::piped())
++        .env_remove(OUTPUT_CONTEXT_ENV);
++    if let Some(context) = context {
++        command.env(OUTPUT_CONTEXT_ENV, context.as_str());
++    }
++    Ok(command)
++}
++
+ impl Sink for SubprocessSink {
++    fn set_output_context(&mut self, context: Option<OutputContext>) -> SinkResult<()> {
++        if self.child.is_some() {
++            return Err(SinkError::StateChange(
++                "stop output before changing context".into(),
++            ));
++        }
++        self.output_context = context;
++        Ok(())
++    }
++
+     fn start(&mut self) -> SinkResult<()> {
+-        self.child.get_or_insert({
+-            match self.shell_command.as_deref() {
+-                Some(command) => {
+-                    let args = split(command).map_err(|e| SubprocessError::InvalidArgs {
+-                        command: command.to_string(),
+-                        e,
+-                    })?;
+-
+-                    Command::new(&args[0])
+-                        .args(&args[1..])
+-                        .stdin(Stdio::piped())
+-                        .spawn()
+-                        .map_err(|e| SubprocessError::SpawnFailure {
+-                            command: command.to_string(),
+-                            e,
+-                        })?
+-                }
+-                None => return Err(SubprocessError::MissingCommand.into()),
++        // Repeated start must not spawn an untracked second output process.
++        if let Some(child) = self.child.as_mut() {
++            if child
++                .try_wait()
++                .map_err(SubprocessError::WaitFailure)?
++                .is_none()
++            {
++                return Ok(());
+             }
+-        });
+-
++            self.child = None;
++        }
++        let command = self
++            .shell_command
++            .as_deref()
++            .ok_or(SubprocessError::MissingCommand)?;
++        let args = split(command).map_err(|e| SubprocessError::InvalidArgs {
++            command: command.to_string(),
++            e,
++        })?;
++        let program = args
++            .first()
++            .filter(|arg| !arg.is_empty())
++            .ok_or(SubprocessError::MissingCommand)?;
++        // Only the fixed MiPod supervisor implements TERM cleanup of its
++        // ownership grant. Ordinary subprocess backends retain immediate stop.
++        self.coordinated_output = program == "/data/mipod/spotify/mipod-source-output";
++        self.child = Some(
++            output_command(program, &args[1..], self.output_context.as_ref())?
++                .spawn()
++                .map_err(|e| SubprocessError::SpawnFailure {
++                    command: command.to_string(),
++                    e,
++                })?,
++        );
+         Ok(())
+     }
+ 
+     fn stop(&mut self) -> SinkResult<()> {
+-        let child = &mut self.child.take().ok_or(SubprocessError::NoChild)?;
+-
+-        match child.try_wait() {
+-            // The process has already exited
+-            // nothing to do.
+-            Ok(Some(_)) => Ok(()),
+-            Ok(_) => {
+-                // The process Must DIE!!!
+-                child
+-                    .stdin
+-                    .take()
+-                    .ok_or(SubprocessError::NoStdin)?
+-                    .flush()
+-                    .map_err(SubprocessError::FlushFailure)?;
+-
+-                child.kill().map_err(SubprocessError::KillFailure)?;
++        let child = self.child.as_mut().ok_or(SubprocessError::NoChild)?;
++        if child
++            .try_wait()
++            .map_err(SubprocessError::WaitFailure)?
++            .is_none()
++        {
++            // Closing stdin is sufficient; flushing must never prevent termination.
++            drop(child.stdin.take());
++            if self.coordinated_output {
++                terminate_gracefully(child, std::time::Duration::from_secs(2))?;
++            }
++            if child
++                .try_wait()
++                .map_err(SubprocessError::WaitFailure)?
++                .is_none()
++            {
++                if let Err(e) = child.kill() {
++                    // The process may have exited between try_wait and kill.
++                    if child
++                        .try_wait()
++                        .map_err(SubprocessError::WaitFailure)?
++                        .is_none()
++                    {
++                        return Err(SubprocessError::KillFailure(e).into());
++                    }
++                }
+                 child.wait().map_err(SubprocessError::WaitFailure)?;
+-
+-                Ok(())
+             }
+-            Err(e) => Err(SubprocessError::WaitFailure(e).into()),
+         }
++        // Retain the handle on every failure so a later stop can retry.
++        self.child = None;
++        Ok(())
+     }
+ 
+     sink_as_bytes!();
+ }
+ 
++// The child remains unreaped until try_wait/wait succeeds, so its PID cannot
++// be reused while signalling it. No shell or external kill program is involved.
++fn terminate_gracefully(
++    child: &mut Child,
++    grace: std::time::Duration,
++) -> Result<(), SubprocessError> {
++    #[cfg(unix)]
++    {
++        unsafe extern "C" {
++            fn kill(pid: i32, signal: i32) -> i32;
++        }
++        if child
++            .try_wait()
++            .map_err(SubprocessError::WaitFailure)?
++            .is_some()
++        {
++            return Ok(());
++        }
++        let result = unsafe { kill(child.id() as i32, 15) };
++        if result != 0 {
++            let error = std::io::Error::last_os_error();
++            if child
++                .try_wait()
++                .map_err(SubprocessError::WaitFailure)?
++                .is_none()
++            {
++                return Err(SubprocessError::KillFailure(error));
++            }
++            return Ok(());
++        }
++        let deadline = std::time::Instant::now() + grace;
++        loop {
++            if child
++                .try_wait()
++                .map_err(SubprocessError::WaitFailure)?
++                .is_some()
++            {
++                break;
++            }
++            if std::time::Instant::now() >= deadline {
++                break;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(10));
++        }
++    }
++    #[cfg(not(unix))]
++    let _ = (child, grace);
++    Ok(())
++}
++
++impl Drop for SubprocessSink {
++    fn drop(&mut self) {
++        if self.child.is_some() {
++            if let Err(error) = self.stop() {
++                error!("Failed to stop subprocess output during cleanup: {error}");
++            }
++        }
++    }
++}
++
+ impl SinkAsBytes for SubprocessSink {
+     #[inline]
+     fn write_bytes(&mut self, data: &[u8]) -> SinkResult<()> {
+@@ -169,6 +292,32 @@ impl SinkAsBytes for SubprocessSink {
+                     continue;
+                 }
+                 Ok(bytes_written) => {
++                    self.bytes_written += bytes_written as u64;
++                    if matches!(self.format, AudioFormat::S16) {
++                        for pair in data[start_index..start_index + bytes_written].chunks_exact(2) {
++                            self.peak = self
++                                .peak
++                                .max(i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs());
++                        }
++                    }
++                    if self.last_report.elapsed().as_secs() >= 1 {
++                        let now = std::time::SystemTime::now()
++                            .duration_since(std::time::UNIX_EPOCH)
++                            .unwrap_or_default()
++                            .as_millis();
++                        // RAM-only progress, no audio data or credentials are retained.
++                        let report = format!(
++                            "{{\"at_ms\":{now},\"bytes\":{},\"peak\":{}}}",
++                            self.bytes_written, self.peak
++                        );
++                        let _ = std::fs::write("/tmp/mipod-spotify-audio.json.new", report);
++                        let _ = std::fs::rename(
++                            "/tmp/mipod-spotify-audio.json.new",
++                            "/tmp/mipod-spotify-audio.json",
++                        );
++                        self.last_report = std::time::Instant::now();
++                        self.peak = 0;
++                    }
+                     // What we want, a successful write.
+                     start_index = data_len.min(start_index + bytes_written);
+                     end_index = data_len.min(start_index + bytes_written);
+@@ -205,3 +354,223 @@ impl SubprocessSink {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod lifecycle_tests {
++    use super::*;
++
++    #[test]
++    fn context_is_redacted_and_only_sent_to_fixed_supervisor() {
++        let context = OutputContext::new("private-request".into()).unwrap();
++        assert!(!format!("{context:?}").contains("private-request"));
++        for (program, args) in [
++            ("python3", vec![]),
++            (
++                "/data/mipod/spotify/mipod-source-output",
++                vec!["extra".into()],
++            ),
++        ] {
++            assert!(output_command(program, &args, Some(&context)).is_err());
++        }
++        let command = output_command(
++            "/data/mipod/spotify/mipod-source-output",
++            &[],
++            Some(&context),
++        )
++        .unwrap();
++        assert_eq!(
++            command
++                .get_envs()
++                .find(|(key, _)| *key == OUTPUT_CONTEXT_ENV)
++                .unwrap()
++                .1,
++            Some(std::ffi::OsStr::new("private-request"))
++        );
++        assert!(command.get_args().next().is_none());
++        let mut normal = output_command(
++            "python3",
++            &[
++                "-c".into(),
++                "import os; print(os.environ.get('MIPOD_SPOTIFY_OUTPUT_CONTEXT', 'absent'))".into(),
++            ],
++            None,
++        )
++        .unwrap();
++        assert_eq!(
++            normal
++                .get_envs()
++                .find(|(key, _)| *key == OUTPUT_CONTEXT_ENV)
++                .unwrap()
++                .1,
++            None
++        );
++        let output = normal.output().unwrap();
++        assert!(output.status.success());
++        assert_eq!(output.stdout, b"absent\n");
++        assert!(OutputContext::new("x".repeat(1025)).is_err());
++        assert!(OutputContext::new("bad\0value".into()).is_err());
++    }
++
++    #[test]
++    fn changing_context_requires_stopped_child_and_normal_load_clears_it() {
++        let mut sink = sink();
++        sink.start().unwrap();
++        let pid = sink.child.as_ref().unwrap().id();
++        assert!(
++            sink.set_output_context(Some(OutputContext::new("private".into()).unwrap()))
++                .is_err()
++        );
++        assert_eq!(sink.child.as_ref().unwrap().id(), pid);
++        sink.stop().unwrap();
++        sink.set_output_context(Some(OutputContext::new("private".into()).unwrap()))
++            .unwrap();
++        assert!(sink.start().is_err());
++        assert!(sink.child.is_none());
++        sink.set_output_context(None).unwrap();
++        sink.start().unwrap();
++        sink.stop().unwrap();
++    }
++
++    fn sink() -> SubprocessSink {
++        SubprocessSink::open(Some("sleep 60".into()), AudioFormat::S16)
++    }
++
++    #[cfg(unix)]
++    fn signal_fixture(ignore: bool) -> (Child, std::path::PathBuf) {
++        let root = std::env::temp_dir().join(format!(
++            "mipod-output-term-{}-{}",
++            std::process::id(),
++            std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap()
++                .as_nanos()
++        ));
++        std::fs::create_dir(&root).unwrap();
++        let child = Command::new("python3")
++            .args([
++                "-c",
++                r#"
++import pathlib, signal, sys, time
++root = pathlib.Path(sys.argv[1])
++def stop(*_):
++    (root / 'cleaned').write_text('stopped')
++    sys.exit(0)
++signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[2] == 'ignore' else stop)
++(root / 'ready').write_text('ready')
++while True: time.sleep(0.01)
++"#,
++            ])
++            .arg(&root)
++            .arg(if ignore { "ignore" } else { "cleanup" })
++            .stdin(Stdio::piped())
++            .spawn()
++            .unwrap();
++        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
++        while !root.join("ready").exists() {
++            assert!(
++                std::time::Instant::now() < deadline,
++                "fixture did not become ready"
++            );
++            std::thread::sleep(std::time::Duration::from_millis(5));
++        }
++        (child, root)
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn coordinated_stop_allows_term_cleanup_and_reaps() {
++        let (child, root) = signal_fixture(false);
++        let pid = child.id();
++        let mut sink = sink();
++        sink.child = Some(child);
++        sink.coordinated_output = true;
++        sink.stop().unwrap();
++        assert!(root.join("cleaned").exists());
++        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
++        assert!(sink.child.is_none());
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn ignored_term_is_bounded_then_stop_forces_exit() {
++        let (mut child, root) = signal_fixture(true);
++        let pid = child.id();
++        let started = std::time::Instant::now();
++        terminate_gracefully(&mut child, std::time::Duration::from_millis(30)).unwrap();
++        assert!(started.elapsed() < std::time::Duration::from_secs(1));
++        assert!(child.try_wait().unwrap().is_none());
++        let mut sink = sink();
++        sink.child = Some(child);
++        // Exercise the production timeout and its kill/wait fallback too.
++        sink.coordinated_output = true;
++        let stopping = std::time::Instant::now();
++        sink.stop().unwrap();
++        assert!(stopping.elapsed() < std::time::Duration::from_secs(4));
++        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
++        assert!(!root.join("cleaned").exists());
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn repeated_start_keeps_one_child_and_stop_reaps_it() {
++        let mut sink = sink();
++        sink.start().unwrap();
++        let pid = sink.child.as_ref().unwrap().id();
++        sink.start().unwrap();
++        assert_eq!(sink.child.as_ref().unwrap().id(), pid);
++        sink.stop().unwrap();
++        assert!(sink.child.is_none());
++        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
++        sink.start().unwrap();
++        sink.stop().unwrap();
++    }
++
++    #[test]
++    fn missing_stdin_still_terminates_and_reaps_child() {
++        let mut sink = sink();
++        sink.start().unwrap();
++        let pid = sink.child.as_ref().unwrap().id();
++        drop(sink.child.as_mut().unwrap().stdin.take());
++        sink.stop().unwrap();
++        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
++    }
++
++    #[test]
++    fn dropping_sink_terminates_and_reaps_output() {
++        let mut sink = sink();
++        sink.start().unwrap();
++        let pid = sink.child.as_ref().unwrap().id();
++        drop(sink);
++        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
++    }
++
++    #[test]
++    fn start_replaces_an_exited_output_process() {
++        let mut sink = SubprocessSink::open(Some("true".into()), AudioFormat::S16);
++        sink.start().unwrap();
++        let pid = sink.child.as_ref().unwrap().id();
++        sink.child.as_mut().unwrap().wait().unwrap();
++        sink.start().unwrap();
++        assert_ne!(sink.child.as_ref().unwrap().id(), pid);
++        sink.stop().unwrap();
++    }
++
++    #[test]
++    fn empty_commands_are_errors_without_spawning() {
++        for command in [None, Some("".into()), Some("   ".into()), Some("''".into())] {
++            let mut sink = SubprocessSink::open(command, AudioFormat::S16);
++            assert!(sink.start().is_err());
++            assert!(sink.child.is_none());
++        }
++    }
++
++    #[test]
++    fn exited_child_is_reaped_by_stop() {
++        let mut sink = SubprocessSink::open(Some("true".into()), AudioFormat::S16);
++        sink.start().unwrap();
++        sink.child.as_mut().unwrap().wait().unwrap();
++        sink.stop().unwrap();
++        assert!(sink.child.is_none());
++    }
++}
+diff --git a/playback/src/player.rs b/playback/src/player.rs
+index f3d803d..716d72a 100644
+--- a/playback/src/player.rs
++++ b/playback/src/player.rs
+@@ -21,7 +21,7 @@ use std::{
+ use crate::decoder::PassthroughDecoder;
+ use crate::{
+     audio::{AudioDecrypt, AudioFetchParams, AudioFile, StreamLoaderController},
+-    audio_backend::Sink,
++    audio_backend::{OutputContext, Sink},
+     config::{Bitrate, NormalisationMethod, NormalisationType, PlayerConfig},
+     convert::Converter,
+     core::{Error, Session, SpotifyId, SpotifyUri, util::SeqGenerator},
+@@ -78,6 +78,7 @@ struct PlayerInternal {
+     preload: PlayerPreload,
+     sink: Box<dyn Sink>,
+     sink_status: SinkStatus,
++    output_context: Option<OutputContext>,
+     sink_event_callback: Option<SinkEventCallback>,
+     volume_getter: Box<dyn VolumeGetter + Send>,
+     event_senders: Vec<mpsc::UnboundedSender<PlayerEvent>>,
+@@ -104,6 +105,7 @@ enum PlayerCommand {
+         track_id: SpotifyUri,
+         play: bool,
+         position_ms: u32,
++        output_context: Option<OutputContext>,
+     },
+     Preload {
+         track_id: SpotifyUri,
+@@ -513,6 +515,7 @@ impl Player {
+                 preload: PlayerPreload::None,
+                 sink: sink_builder(),
+                 sink_status: SinkStatus::Closed,
++                output_context: None,
+                 sink_event_callback: None,
+                 volume_getter,
+                 event_senders: vec![],
+@@ -562,10 +565,21 @@ impl Player {
+     }
+ 
+     pub fn load(&self, track_id: SpotifyUri, start_playing: bool, position_ms: u32) {
++        self.load_with_output_context(track_id, start_playing, position_ms, None);
++    }
++
++    pub fn load_with_output_context(
++        &self,
++        track_id: SpotifyUri,
++        start_playing: bool,
++        position_ms: u32,
++        output_context: Option<OutputContext>,
++    ) {
+         self.command(PlayerCommand::Load {
+             track_id,
+             play: start_playing,
+             position_ms,
++            output_context,
+         });
+     }
+ 
+@@ -2304,7 +2318,19 @@ impl PlayerInternal {
+                 track_id,
+                 play,
+                 position_ms,
+-            } => self.handle_command_load(track_id, None, play, position_ms)?,
++                output_context,
++            } => {
++                if self.output_context != output_context {
++                    // Even the same-track fast path must close the previous output.
++                    self.handle_player_stop();
++                    self.ensure_sink_stopped(false);
++                    self.sink
++                        .set_output_context(output_context.clone())
++                        .map_err(Error::unavailable)?;
++                    self.output_context = output_context;
++                }
++                self.handle_command_load(track_id, None, play, position_ms)?;
++            }
+ 
+             PlayerCommand::Preload { track_id } => self.handle_command_preload(track_id),
+ 
+@@ -2702,3 +2728,33 @@ where
+         Some(self.length)
+     }
+ }
++
++#[cfg(test)]
++mod output_context_tests {
++    use super::*;
++
++    #[test]
++    fn ordinary_load_never_reuses_previous_load_context_or_logs_it() {
++        let (sender, mut receiver) = mpsc::unbounded_channel();
++        let player = Player {
++            commands: Some(sender),
++            thread_handle: None,
++        };
++        let uri = SpotifyUri::from_uri("spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap();
++        let context = OutputContext::new("private-request".into()).unwrap();
++        player.load_with_output_context(uri.clone(), true, 0, Some(context.clone()));
++        player.load(uri, true, 0);
++        let first = receiver.try_recv().unwrap();
++        assert!(!format!("{first:?}").contains("private-request"));
++        assert!(
++            matches!(first, PlayerCommand::Load {output_context: Some(value), ..} if value == context)
++        );
++        assert!(matches!(
++            receiver.try_recv().unwrap(),
++            PlayerCommand::Load {
++                output_context: None,
++                ..
++            }
++        ));
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index 03cd358..7e751b4 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -39,6 +39,7 @@ use tokio::sync::Semaphore;
+ use url::Url;
+ 
+ mod player_event_handler;
++mod mipod_control;
+ use player_event_handler::{EventHandler, run_program_on_sink_events};
+ 
+ fn device_id(name: &str) -> String {
+@@ -1559,7 +1560,7 @@ async fn get_setup() -> Setup {
+             initial_volume,
+             disable_volume,
+             volume_steps,
+-            emit_set_queue_events: false,
++            emit_set_queue_events: true,
+         }
+     };
+ 
+@@ -1922,7 +1923,7 @@ async fn main() {
+     let setup = get_setup().await;
+ 
+     let mut last_credentials = None;
+-    let mut spirc: Option<Spirc> = None;
++    let mut spirc: Option<std::sync::Arc<Spirc>> = None;
+     let mut spirc_task: Option<Pin<_>> = None;
+     let mut auto_connect_times: Vec<Instant> = vec![];
+     let mut discovery = None;
+@@ -2055,6 +2056,7 @@ async fn main() {
+         }
+     }
+ 
++    let mipod = mipod_control::start(player.clone()).await;
+     loop {
+         tokio::select! {
+             credentials = async {
+@@ -2108,6 +2110,8 @@ async fn main() {
+                         exit(1);
+                     }
+                 };
++                let spirc_ = std::sync::Arc::new(spirc_);
++                *mipod.write().await = Some((spirc_.clone(), session.clone()));
+                 spirc = Some(spirc_);
+                 spirc_task = Some(Box::pin(spirc_task_));
+ 

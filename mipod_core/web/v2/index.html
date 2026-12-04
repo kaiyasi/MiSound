@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MiSound</title>
+  <link rel="stylesheet" href="/assets/v2/fonts.css?v=1">
+  <link rel="stylesheet" href="/assets/v2/app.css?v=17">
+  <script src="/assets/v2/app.js?v=13" defer></script>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+
+  <main id="view-loading" class="center-view" aria-live="polite">
+    <p class="mono-label">MiSound</p>
+    <p class="loading-text">正在開啟…</p>
+  </main>
+
+  <main id="view-login" class="center-view" hidden>
+    <form id="login-form" class="login-sheet paper">
+      <p class="mono-label">MiSound · 管理者</p>
+      <h1 class="serif login-title">歡迎回家</h1>
+      <label for="login-password">密碼</label>
+      <input id="login-password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="form-error" role="alert" hidden></p>
+      <button id="login-submit" class="btn btn-solid" type="submit">登入</button>
+    </form>
+  </main>
+
+  <div id="view-app" class="shell" hidden>
+    <nav class="contents" aria-label="目錄">
+      <div class="contents-head">
+        <div class="masthead">
+          <a class="wordmark" href="#/home">MiSound</a>
+          <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切換深色模式">
+            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          </button>
+        </div>
+        <p class="issue mono-label" id="issue-date"></p>
+      </div>
+      <button id="contents-toggle" class="contents-toggle mono-label" type="button" aria-expanded="false" aria-controls="contents-list">目錄</button>
+      <div id="contents-list" class="contents-list">
+        <ol>
+          <li><a href="#/home" data-route="home"><span class="no">01</span><span class="name">首頁</span></a></li>
+          <li><a href="#/music" data-route="music"><span class="no">02</span><span class="name">音樂</span></a></li>
+          <li><a href="#/devices" data-route="devices"><span class="no">03</span><span class="name">家電</span></a></li>
+          <li><a href="#/alarms" data-route="alarms"><span class="no">04</span><span class="name">鬧鐘</span></a></li>
+          <li><a href="#/ledger" data-route="ledger"><span class="no">05</span><span class="name">帳本</span></a></li>
+          <li><a href="#/automation" data-route="automation"><span class="no">06</span><span class="name">自動化</span></a></li>
+          <li><a href="#/chat" data-route="chat"><span class="no">07</span><span class="name">對話</span></a></li>
+          <li><a href="#/system" data-route="system"><span class="no">08</span><span class="name">系統</span></a></li>
+        </ol>
+        <div class="contents-foot">
+          <button id="logout" class="link-btn" type="button">登出</button>
+        </div>
+      </div>
+    </nav>
+
+    <main class="page home" data-page="home" aria-labelledby="hero-title">
+      <section class="hero" aria-live="polite">
+        <p class="mono-label hero-kicker" id="hero-kicker">01 · 正在播放 · pod-1</p>
+        <h1 class="serif hero-title" id="hero-title">正在讀取…</h1>
+        <div class="hero-playing" id="hero-playing" hidden>
+          <div class="progress" aria-hidden="true"><span id="hero-progress"></span></div>
+          <p class="mono hero-time" id="hero-time"></p>
+          <div class="hero-actions">
+            <button id="btn-toggle" class="btn btn-solid" type="button">暫停</button>
+            <button id="btn-next" class="btn" type="button">下一首</button>
+          </div>
+        </div>
+        <div class="hero-idle" id="hero-idle" hidden>
+          <p class="hero-sub" id="hero-sub"></p>
+          <div class="hero-actions">
+            <button id="btn-random" class="btn btn-solid" type="button" aria-describedby="random-note">隨機播放</button>
+            <button id="btn-resume" class="btn" type="button" hidden>繼續播放</button>
+          </div>
+          <p class="note" id="random-note">從你的歌單隨機挑一份，打亂順序播放。</p>
+        </div>
+        <p class="note" id="hero-message" role="status"></p>
+      </section>
+
+      <section class="index paper" aria-labelledby="index-title">
+        <h2 class="mono-label" id="index-title">家中現況</h2>
+        <dl class="index-list">
+          <div class="row" id="row-lights"><dt>燈光</dt><dd id="v-lights">讀取中…</dd></div>
+          <div class="row" id="row-alarm"><dt>下一個鬧鐘</dt><dd id="v-alarm">讀取中…</dd></div>
+          <div class="row" id="row-speakers"><dt>音響連線</dt><dd id="v-speakers">讀取中…</dd></div>
+          <div class="row" id="row-ledger"><dt>今日記帳</dt><dd id="v-ledger">讀取中…</dd></div>
+          <div class="row" id="row-weather"><dt>天氣</dt><dd id="v-weather">讀取中…</dd></div>
+        </dl>
+      </section>
+    </main>
+
+    <main class="page music" data-page="music" aria-labelledby="music-title" hidden>
+      <section class="hero music-hero" aria-live="polite">
+        <p class="mono-label hero-kicker" id="music-kicker">02 · 音樂 · pod-1</p>
+        <h1 class="serif hero-title" id="music-title">正在讀取…</h1>
+        <p class="hero-sub" id="music-sub"></p>
+        <div id="music-progress-wrap" hidden>
+          <div class="progress" aria-hidden="true"><span id="music-progress"></span></div>
+          <p class="mono hero-time" id="music-time"></p>
+        </div>
+        <div class="hero-actions">
+          <button class="btn" type="button" data-music="previous" aria-label="上一首">上一首</button>
+          <button class="btn btn-solid" type="button" id="music-toggle">暫停</button>
+          <button class="btn" type="button" data-music="next" aria-label="下一首">下一首</button>
+          <button class="btn" type="button" id="music-shuffle" aria-pressed="false">隨機</button>
+        </div>
+        <div class="volume">
+          <label class="mono-label" for="spotify-volume">音量</label>
+          <input id="spotify-volume" type="range" min="0" max="100" step="1" value="0" disabled>
+          <output class="mono" id="spotify-volume-value" for="spotify-volume">—</output>
+        </div>
+        <p class="note">同時控制音響與 Spotify；音響按鍵、小愛、鬧鐘與夜間模式調整後會自動對齊。</p>
+        <p class="note" id="music-message" role="status"></p>
+      </section>
+
+      <section class="paper sheet search-sheet" aria-labelledby="search-title">
+          <header class="sheet-head"><h2 class="mono-label" id="search-title">搜尋</h2></header>
+          <form id="search-form" class="search-form" role="search">
+            <label class="sr-only" for="search-input">歌名或歌手</label>
+            <input id="search-input" type="search" minlength="2" maxlength="180" placeholder="歌名或歌手" required>
+            <button class="btn" type="submit" id="search-submit">搜尋</button>
+          </form>
+          <ul class="result-list" id="search-results"></ul>
+          <p class="note" id="search-note" role="status"></p>
+        </section>
+
+      <div class="music-columns">
+        <section class="paper sheet" aria-labelledby="queue-title">
+          <header class="sheet-head"><h2 class="mono-label" id="queue-title">接下來</h2></header>
+          <ol class="setlist" id="queue-list"></ol>
+          <p class="note" id="queue-note">讀取中…</p>
+        </section>
+
+        <section class="paper sheet" aria-labelledby="playlists-title">
+          <header class="sheet-head"><h2 class="mono-label" id="playlists-title">你的歌單</h2></header>
+          <ul class="playlist-list" id="playlist-list"></ul>
+          <p class="note" id="playlist-note">讀取中…</p>
+        </section>
+
+      </div>
+    </main>
+
+    <main class="page sub" data-page="devices" aria-labelledby="devices-title" hidden>
+      <header class="page-head">
+        <p class="mono-label hero-kicker">03 · 家電</p>
+        <h1 class="serif page-title" id="devices-title">家電</h1>
+        <p class="hero-sub" id="devices-sub">讀取中…</p>
+      </header>
+      <div id="device-groups" class="stack"></div>
+      <p class="note" id="devices-message" role="status"></p>
+    </main>
+
+    <main class="page sub" data-page="alarms" aria-labelledby="alarms-title" hidden>
+      <header class="page-head">
+        <p class="mono-label hero-kicker">04 · 鬧鐘 · pod-1</p>
+        <h1 class="serif page-title" id="alarms-title">鬧鐘</h1>
+        <p class="hero-sub" id="alarms-sub">讀取中…</p>
+        <div class="hero-actions"><button class="btn btn-solid" type="button" id="alarm-new">新增鬧鐘</button></div>
+      </header>
+      <section class="paper sheet" aria-labelledby="alarm-list-title">
+        <header class="sheet-head"><h2 class="mono-label" id="alarm-list-title">所有鬧鐘</h2></header>
+        <ul class="rowlist" id="alarm-list"></ul>
+        <p class="note" id="alarm-note" role="status"></p>
+      </section>
+    </main>
+
+    <main class="page sub" data-page="ledger" aria-labelledby="ledger-title" hidden>
+      <header class="page-head">
+        <p class="mono-label hero-kicker"><span>05 · 帳本 · </span><button class="link-btn" type="button" id="ledger-prev" aria-label="上個月">‹</button> <span id="ledger-month"></span> <button class="link-btn" type="button" id="ledger-next" aria-label="下個月">›</button></p>
+        <h1 class="serif page-title mono-num" id="ledger-title">—</h1>
+        <p class="hero-sub" id="ledger-sub">本月支出</p>
+        <div class="budget" id="budget-wrap" hidden><div class="progress"><span id="budget-bar"></span></div></div>
+        <div class="hero-actions">
+          <button class="btn btn-solid" type="button" id="ledger-new">手動記一筆</button>
+          <button class="btn" type="button" id="ledger-budget">設定預算</button>
+        </div>
+      </header>
+      <section class="paper sheet" aria-labelledby="ledger-list-title">
+        <header class="sheet-head"><h2 class="mono-label" id="ledger-list-title">明細</h2></header>
+        <div id="ledger-days"></div>
+        <p class="note" id="ledger-note" role="status"></p>
+      </section>
+    </main>
+
+    <main class="page sub" data-page="automation" aria-labelledby="automation-title" hidden>
+      <header class="page-head">
+        <p class="mono-label hero-kicker">06 · 自動化</p>
+        <h1 class="serif page-title" id="automation-title">自動化</h1>
+      </header>
+      <div class="two-col">
+        <section class="paper sheet" aria-labelledby="ambient-title">
+          <header class="sheet-head"><h2 class="mono-label" id="ambient-title">環境音</h2></header>
+          <div class="ambient-choices" id="ambient-choices">
+            <button class="btn" type="button" data-asset="white">白噪音</button>
+            <button class="btn" type="button" data-asset="soft">柔和</button>
+            <button class="btn" type="button" data-asset="deep">低頻</button>
+          </div>
+          <div class="field-row">
+            <label for="ambient-timer">播多久</label>
+            <select id="ambient-timer" disabled aria-describedby="timer-note"><option>不關</option><option>30 分鐘</option><option>1 小時</option></select>
+          </div>
+          <p class="note" id="timer-note">定時關閉需要後端支援，之後接上。</p>
+          <div class="volume">
+            <label class="mono-label" for="ambient-volume">音量</label>
+            <input id="ambient-volume" type="range" min="0" max="100" value="30" disabled>
+            <output class="mono" id="ambient-volume-value">—</output>
+          </div>
+          <div class="sheet-foot"><button class="btn" type="button" id="ambient-stop" disabled>停止</button></div>
+          <p class="note" id="ambient-note" role="status"></p>
+        </section>
+        <section class="paper sheet" aria-labelledby="night-title">
+          <header class="sheet-head"><h2 class="mono-label" id="night-title">夜間模式</h2></header>
+          <form id="night-form" class="form-grid">
+            <label class="check"><input type="checkbox" id="night-enabled"> 啟用夜間模式</label>
+            <div class="field-row"><label for="night-start">開始</label><input type="time" id="night-start" required></div>
+            <div class="field-row"><label for="night-stop">結束</label><input type="time" id="night-stop" required></div>
+            <label class="check"><input type="checkbox" id="night-dim_light"> 調暗燈光</label>
+            <label class="check"><input type="checkbox" id="night-lower_volume"> 調低音量</label>
+            <div class="sheet-foot"><button class="btn btn-solid" type="submit" id="night-save" disabled>儲存</button></div>
+          </form>
+          <p class="note" id="night-note" role="status"></p>
+        </section>
+      </div>
+      <section class="paper sheet" aria-labelledby="sched-title">
+        <header class="sheet-head split"><h2 class="mono-label" id="sched-title">排程</h2><button class="btn btn-small" type="button" id="sched-new">新增排程</button></header>
+        <ul class="rowlist" id="sched-list"></ul>
+        <p class="note" id="sched-note" role="status"></p>
+      </section>
+    </main>
+
+    <main class="page sub chat-page" data-page="chat" aria-labelledby="chat-title" hidden>
+      <header class="page-head">
+        <p class="mono-label hero-kicker">07 · 對話</p>
+        <h1 class="serif page-title" id="chat-title">對話</h1>
+        <div class="tabs" role="tablist" aria-label="對話">
+          <button role="tab" type="button" id="tab-chat" aria-selected="true" aria-controls="panel-chat">文字聊天</button>
+          <button role="tab" type="button" id="tab-records" aria-selected="false" aria-controls="panel-records">音響紀錄</button>
+        </div>
+      </header>
+      <section class="paper sheet chat-sheet" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+        <header class="sheet-head split"><h2 class="mono-label" id="chat-model">讀取中…</h2><button class="btn btn-small" type="button" id="chat-clear">新對話</button></header>
+        <div class="messages" id="messages" role="log" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <div class="mode-switch" role="radiogroup" aria-label="送給">
+            <label><input type="radio" name="mode" value="chat" checked> 傳給模型</label>
+            <label><input type="radio" name="mode" value="speak"> 讓音響念</label>
+          </div>
+          <label class="sr-only" for="composer-text">訊息</label>
+          <textarea id="composer-text" rows="3" maxlength="4000" required placeholder="想聊什麼？"></textarea>
+          <div class="composer-foot"><span class="note" id="composer-count"></span><button class="btn btn-solid" type="submit" id="composer-send">送出</button></div>
+        </form>
+        <p class="note" id="chat-note" role="status"></p>
+      </section>
+      <section class="paper sheet" id="panel-records" role="tabpanel" aria-labelledby="tab-records" hidden>
+        <header class="sheet-head split"><h2 class="mono-label">你對音響說過的話 · 只有文字</h2><button class="btn btn-small" type="button" id="records-clear">清除紀錄</button></header>
+        <ul class="rowlist records" id="records-list"></ul>
+        <p class="note" id="records-note" role="status"></p>
+      </section>
+    </main>
+
+    <main class="page sub" data-page="system" aria-labelledby="system-title" hidden>
+      <header class="page-head">
+        <p class="mono-label hero-kicker">08 · 系統</p>
+        <h1 class="serif page-title" id="system-title">系統</h1>
+      </header>
+      <section class="paper sheet" aria-labelledby="speakers-title">
+        <header class="sheet-head"><h2 class="mono-label" id="speakers-title">兩台音響</h2></header>
+        <ul class="rowlist" id="speaker-rows"></ul>
+        <div class="sub-block">
+          <h3 class="block-title">Spotify 立體聲</h3>
+          <p class="note" id="stereo-note"></p>
+          <div class="hero-actions">
+            <button class="btn btn-small" type="button" data-stereo="enable">啟用</button>
+            <button class="btn btn-small" type="button" data-stereo="swap">交換左右</button>
+            <button class="btn btn-small" type="button" data-stereo="reconcile">重新連線</button>
+            <button class="btn btn-small" type="button" data-stereo="disable">回到單機</button>
+          </div>
+        </div>
+        <div class="sub-block">
+          <h3 class="block-title">藍牙雙機</h3>
+          <p class="note" id="native-note"></p>
+          <div class="hero-actions">
+            <button class="btn btn-small" type="button" data-native="disconnect">解除</button>
+            <button class="btn btn-small" type="button" data-native="reconnect">恢復</button>
+          </div>
+        </div>
+      </section>
+      <div class="two-col">
+        <section class="paper sheet" aria-labelledby="services-title">
+          <header class="sheet-head"><h2 class="mono-label" id="services-title">服務狀態</h2></header>
+          <dl class="index-list" id="service-list"></dl>
+        </section>
+        <section class="paper sheet" aria-labelledby="integrations-title">
+          <header class="sheet-head split"><h2 class="mono-label" id="integrations-title">整合</h2><a class="btn btn-small" href="/legacy/#/settings">新增整合（舊版）</a></header>
+          <ul class="rowlist" id="integration-list"></ul>
+          <p class="note" id="integration-note" role="status"></p>
+        </section>
+      </div>
+      <p class="note"><a href="/legacy/#/settings">重新跑首次設定引導（舊版）</a></p>
+    </main>
+  </div>
+
+  <dialog id="dlg" class="paper dlg" aria-labelledby="dlg-title">
+    <form method="dialog" id="dlg-form">
+      <h2 class="serif dlg-title" id="dlg-title"></h2>
+      <div id="dlg-body" class="form-grid"></div>
+      <p class="form-error" id="dlg-error" role="alert" hidden></p>
+      <div class="dlg-foot">
+        <button class="btn" value="cancel" type="button" id="dlg-cancel">取消</button>
+        <button class="btn btn-solid" value="ok" type="submit" id="dlg-ok">儲存</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

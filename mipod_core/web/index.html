@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>MiSound Core 管理介面</title>
+  <link rel="stylesheet" href="/assets/app.css?v=20261031-14">
+  <script src="/assets/chat.js?v=20261031-14" defer></script>
+  <script src="/assets/intelligence.js?v=20261031-14" defer></script>
+  <script src="/assets/setup.js?v=20261104-37" defer></script>
+  <script src="/assets/app.js?v=20261103-26" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要內容</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <div class="brand">
+        <h1>MiSound<span class="brand-dot" aria-hidden="true">●</span></h1>
+        <p class="brand-sub">你的日常，隨聲而動 <span id="app-version" class="sr-only">20261031-14</span></p>
+      </div>
+      <div id="session-bar" class="session-bar" hidden>
+        <p id="session-info" class="session-info"></p>
+        <button type="button" id="logout-button" class="btn btn-small">登出</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="wrap main" tabindex="-1">
+    <noscript>
+      <p class="msg msg-error">此管理介面需要啟用 JavaScript 才能使用。</p>
+    </noscript>
+
+    <section id="view-loading" aria-live="polite">
+      <p class="card plain">正在檢查登入狀態…</p>
+    </section>
+
+    <section id="view-error" aria-labelledby="error-title" hidden>
+      <div class="card narrow stack">
+        <h2 id="error-title" tabindex="-1">無法開啟管理介面</h2>
+        <p id="boot-error-text"></p>
+        <div>
+          <button type="button" id="boot-retry" class="btn btn-primary">重新檢查</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-login" aria-labelledby="login-title" hidden>
+      <div class="card narrow stack">
+        <h2 id="login-title" tabindex="-1">管理者登入</h2>
+        <p id="login-notice" class="msg msg-info" role="status"></p>
+        <form id="login-form" class="stack" novalidate>
+          <div class="field">
+            <label for="login-password">密碼</label>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" aria-describedby="login-hint login-notice login-error">
+            <p id="login-hint" class="hint">此 Core 只有一位管理者，不需要帳號名稱。</p>
+          </div>
+          <div class="check">
+            <input id="login-show" type="checkbox">
+            <label for="login-show">顯示密碼</label>
+          </div>
+          <p id="login-error" class="msg msg-error" role="alert"></p>
+          <div>
+            <button type="submit" id="login-submit" class="btn btn-primary">登入</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <div id="view-app" class="app-layout" hidden>
+      <nav class="page-nav" aria-label="主要導覽"><p class="nav-caption">你的空間</p>
+        <a href="#/playback" data-page-link="playback">播放</a>
+        <a href="#/devices" data-page-link="devices">設備</a>
+        <a href="#/alarms" data-page-link="alarms">鬧鐘</a>
+        <a href="#/automation" data-page-link="automation">燈光與排程</a>
+        <a href="#/ledger" data-page-link="ledger">帳本</a>
+        <a href="#/chat" data-page-link="chat">文字聊天</a>
+        <a href="#/intelligence" data-page-link="intelligence">生活情報</a>
+        <a href="#/settings" data-page-link="settings">系統設定</a>
+        <a href="#/conversations" data-page-link="conversations">對話</a>
+      </nav>
+      <div class="page-content stack">
+      <p id="app-alert" class="msg msg-error" role="alert"></p>
+      <p id="app-status" class="msg msg-ok" role="status"></p>
+      <section id="page-playback" class="app-page stack" data-page="playback" aria-labelledby="page-title-playback" hidden>
+        <header class="page-heading"><p class="eyebrow">MiSound / 01</p><h2 class="page-title" id="page-title-playback" tabindex="-1">現在，聽點什麼？</h2><p class="page-description">從喜歡的一首歌，開始今天的節奏。</p></header>
+      <section class="card stack player-hero" aria-labelledby="player-title">
+        <div class="sound-art" aria-hidden="true"><div class="sound-orbit orbit-one"></div><div class="sound-orbit orbit-two"></div><div class="speaker-object"><i></i><span>MiSound</span></div><span class="art-caption">A LITTLE SOUND. A LITTLE SPACE.</span></div>
+        <div class="player-content stack"><p class="eyebrow">NOW LISTENING</p>
+        <h2 id="player-title">你的 Spotify</h2>
+        <p id="player-status" role="status">正在讀取播放狀態…</p>
+        <div id="player-timeline" class="stack">
+          <progress id="player-progress" max="1" hidden aria-label="Spotify 播放進度"></progress>
+          <p id="player-time" class="muted">播放進度未知</p>
+          <p class="hint">進度每十秒更新</p>
+        </div>
+        <div id="player-actions" class="button-row">
+          <button class="btn" type="button" data-player="previous" disabled>上一首</button>
+          <button class="btn" type="button" data-player="resume" disabled>繼續播放</button>
+          <button class="btn" type="button" data-player="pause" disabled>暫停</button>
+          <button class="btn" type="button" data-player="next" disabled>下一首</button>
+        </div>
+        <p class="hint">在 Spotify 選擇第一台音響，即可開始。</p></div>
+      </section>
+      <section class="card stack" aria-labelledby="queue-title">
+        <h2 id="queue-title">接下來播放</h2>
+        <p>顯示 Spotify 目前載入的佇列；長歌單的後續曲目會由 Spotify 陸續載入。</p>
+        <div><button id="queue-refresh" class="btn" type="button">重新讀取佇列</button></div>
+        <p id="queue-status" role="status">尚未讀取。</p>
+        <ol id="queue-tracks" class="music-results"></ol>
+      </section>
+      <section class="card stack music-panel" aria-labelledby="music-title">
+        <p class="eyebrow">FIND YOUR NEXT SONG</p><h2 id="music-title">下一首，想聽什麼</h2>
+        <form id="music-form" class="stack">
+          <label for="music-query">歌名或歌手</label>
+          <input placeholder="搜尋歌名或歌手…" id="music-query" type="text" minlength="2" maxlength="180" required autocomplete="off">
+          <div><button id="music-search" class="btn btn-primary" type="submit">搜尋</button></div>
+        </form>
+        <p class="hint">最多顯示五首。確認歌曲後加入第一台音響的 Spotify 佇列；不會立即切歌。</p>
+        <p id="music-status" role="status">請輸入歌名或歌手。</p>
+        <ul id="music-results" class="music-results"></ul>
+        
+      </section>
+
+      <section class="card stack volume-panel" aria-labelledby="volume-title">
+        <p class="eyebrow">MAKE YOURSELF COMFORTABLE</p><h2 id="volume-title">剛剛好的音量</h2>
+        <p id="volume-status" role="status">正在讀取音量…</p>
+        <p class="muted">調整 pod-1 的原生音量；鬧鐘響鈴時暫停調整。</p>
+        <form id="volume-form" class="stack">
+          <label for="volume-input">音量百分比（0–100）</label>
+          <input id="volume-input" type="number" min="0" max="100" step="1" required disabled>
+          <div class="button-row"><button class="btn btn-primary" id="volume-apply" type="submit" disabled>套用音量</button><button class="btn" id="volume-refresh" type="button">重新讀取</button></div>
+        </form>
+        <p id="volume-message" role="status"></p>
+      </section>
+
+      </section>
+      <section id="page-devices" class="app-page stack" data-page="devices" aria-labelledby="page-title-devices" hidden>
+        <header class="page-heading"><p class="eyebrow">MiSound / 02</p><h2 class="page-title" id="page-title-devices" tabindex="-1">讓聲音，填滿空間</h2><p class="page-description">管理音響與左右聲道，找到適合當下的播放方式。</p></header>
+      <section class="card stack" aria-labelledby="stereo-title">
+        <div class="list-head"><h2 id="stereo-title">設備總覽</h2><p class="count">2 台已設定音響</p><button type="button" id="speaker-refresh" class="btn btn-small">更新狀態</button></div>
+        <p>Spotify 雙機播放與藍牙組隊分別顯示；藍牙主機以目前回報為準。</p>
+        <p id="stereo-status" class="msg msg-info" role="status">正在讀取音響狀態…</p>
+        <p id="stereo-notice" class="msg msg-info" role="status" hidden></p>
+        <ul id="stereo-devices" class="device-grid"><li class="device-card"><h3>pod-1</h3><p>正在查詢…</p></li><li class="device-card"><h3>pod-2</h3><p>正在查詢…</p></li></ul>
+        <p id="native-stereo-status" class="msg msg-info" role="status">正在讀取原廠藍牙雙機狀態…</p>
+        <p id="native-stereo-notice" class="msg msg-info" role="status" hidden></p>
+        <div id="native-stereo-actions" class="button-row">
+          <button type="button" class="btn" data-native-stereo="disconnect" disabled>解除藍牙雙機</button>
+          <button type="button" class="btn" data-native-stereo="reconnect" disabled>恢復藍牙雙機</button>
+        </div>
+        <h3>Spotify 雙機控制</h3>
+        <div id="stereo-actions" class="button-row">
+          <button type="button" class="btn btn-primary" disabled data-stereo="enable">啟用 Spotify 立體聲</button>
+          <button type="button" class="btn" disabled data-stereo="swap">交換左右</button>
+          <button type="button" class="btn" disabled data-stereo="reconcile">重新連線</button>
+          <button type="button" class="btn" disabled data-stereo="disable">恢復 Spotify 單機</button>
+        </div>
+        <p class="hint">藍牙沿用目前原廠組隊設定；兩台同步與來源延遲仍待改善。</p>
+      </section>
+
+      <section class="card stack"><h3>已連接的裝置與自動化</h3><p class="hint">讀取既有服務中的燈具、開關與自動化。狀態由服務回報；設備備註另外保存。</p><label for="entities-search">搜尋裝置<input id="entities-search" type="search" placeholder="名稱或實體代碼"></label><button id="entities-refresh" class="btn" type="button">重新讀取裝置</button><p id="entities-status" role="status">尚未讀取。</p><div id="entities-list" class="stack"></div></section>
+      <details id="device-notes" class="device-notes">
+        <summary>其他設備備註（選用）</summary>
+        <div class="stack notes-body">
+          <p class="hint">用來記錄其他設備，不會自動配對或控制；兩台音響不需要重複新增。</p>
+      <section class="card stack" aria-labelledby="create-title">
+        <h2 id="create-title" tabindex="-1">新增備註</h2>
+        <form id="create-form" class="create-form" novalidate>
+          <div class="field field-name">
+            <label for="create-name">設備名稱</label>
+            <input id="create-name" name="name" type="text" autocomplete="off" spellcheck="false" aria-describedby="create-hint create-error">
+          </div>
+          <div class="field">
+            <label for="create-type">類型</label>
+            <select id="create-type" name="type" aria-describedby="create-error">
+              <option value="speaker">喇叭</option>
+              <option value="light">燈光</option>
+              <option value="other">其他</option>
+            </select>
+          </div>
+          <div class="create-submit">
+            <button type="submit" id="create-submit" class="btn btn-primary">新增</button>
+          </div>
+        </form>
+        <p id="create-hint" class="hint">名稱 1–80 個字元，不可包含控制字元或格式字元；允許同名。</p>
+        <p id="create-error" class="msg msg-error" role="alert"></p>
+      </section>
+
+      <section aria-labelledby="list-title">
+        <div class="list-head">
+          <h2 id="list-title" tabindex="-1">備註清單</h2>
+          <p id="device-count" class="count"></p>
+          <button type="button" id="refresh-button" class="btn btn-small">重新整理</button>
+        </div>
+        <p id="list-status" class="msg msg-info" role="status"></p>
+        <ul id="device-list" class="device-grid"></ul>
+      </section>
+        </div>
+      </details>      </section>
+      <section id="page-alarms" class="app-page stack" data-page="alarms" aria-labelledby="page-title-alarms" hidden>
+        <header class="page-heading"><p class="eyebrow">MiSound / 03</p><h2 class="page-title" id="page-title-alarms" tabindex="-1">為日常，留個提醒</h2><p class="page-description">設定下一個起床時間，或留給自己的小提醒。</p></header>
+      <mipod-alarm-card></mipod-alarm-card>
+      </section>
+      <section id="page-automation" class="app-page stack" data-page="automation" aria-labelledby="page-title-automation" hidden>
+        <header class="page-heading"><p class="eyebrow">MiSound / 04</p><h2 class="page-title" id="page-title-automation" tabindex="-1">配合你的生活節奏</h2><p class="page-description">燈光、排程與夜間模式，在這裡一起安排。</p></header>
+      <section class="card stack" aria-labelledby="lights-title">
+        <h2 id="lights-title">燈光</h2>
+        <p>由既有控制服務執行；需要校正時會停用操作。</p>
+        <p id="lights-status" role="status">正在讀取燈光…</p>
+        <div class="light-grid">
+          <article id="light-dadeng"><h3>大燈</h3><p>等待同步</p><button class="btn" type="button" data-light="dadeng" data-toggle-light disabled>切換燈光</button></article>
+          <article id="light-xuanguan"><h3>玄關燈</h3><p>等待同步</p><button class="btn" type="button" data-light="xuanguan" data-toggle-light disabled>切換燈光</button></article>
+        </div>
+        <div id="light-calibration" hidden><p>請先查看現場燈光，再選擇實際狀態。校正只記錄燈況，不會切換燈光。</p><div id="light-calibration-actions" class="button-row"></div></div>
+        <button id="lights-refresh" class="btn" type="button">重新同步</button>
+      </section>
+      <mipod-schedules></mipod-schedules>
+      <section class="card stack" aria-labelledby="night-title">
+        <h2 id="night-title">夜間模式</h2>
+        <p>使用第一台音響本機時間，可設定跨午夜。由音響原生功能執行。</p>
+        <form id="night-form" class="stack">
+          <fieldset id="night-fields" class="stack" disabled>
+            <label><input id="night-enabled" type="checkbox"> 啟用夜間模式</label>
+            <label><input id="night-dim_light" type="checkbox"> 夜間降低燈光亮度</label>
+            <label><input id="night-lower_volume" type="checkbox"> 夜間降低音量</label>
+            <label>開始時間 <input id="night-start" type="time" required></label>
+            <label>結束時間 <input id="night-stop" type="time" required></label>
+          </fieldset>
+          <div class="button-row"><button id="night-save" class="btn btn-primary" disabled>儲存設定</button><button id="night-refresh" class="btn" type="button">重新讀取</button></div>
+        </form>
+        <p id="night-status" role="status">尚未讀取設定。</p>
+      </section>
+      </section>
+      <section id="page-ledger" class="app-page stack" data-page="ledger" aria-labelledby="page-title-ledger" hidden>
+        <header class="page-heading"><p class="eyebrow">MiSound / 05</p><h2 class="page-title" id="page-title-ledger" tabindex="-1">把每一筆，記清楚</h2><p class="page-description">整理日常收支，掌握本月的花費。</p></header>
+      <mipod-ledger></mipod-ledger>
+      </section>
+      <section id="page-chat" class="app-page stack" data-page="chat" aria-labelledby="page-title-chat" hidden>
+        <h2 id="page-title-chat" class="page-title" tabindex="-1">文字聊天與朗讀</h2>
+        <mipod-chat></mipod-chat>
+      </section>
+      <section id="page-intelligence" class="app-page stack" data-page="intelligence" aria-labelledby="page-title-intelligence" hidden>
+        <h2 id="page-title-intelligence" class="page-title" tabindex="-1">生活情報</h2>
+        <mipod-intelligence></mipod-intelligence>
+      </section>
+      <section id="page-settings" class="app-page stack" data-page="settings" aria-labelledby="page-title-settings" hidden>
+        <h2 id="page-title-settings" class="page-title" tabindex="-1">系統設定</h2>
+        <section id="setup-guide" class="card stack" aria-labelledby="setup-title">
+          <h3 id="setup-title" tabindex="-1">首次設定引導</h3>
+          <p class="hint">依序確認服務、音響與整合。查詢不會播放音樂或切換設備；可隨時離開，再回來重新確認。</p>
+          <p id="setup-step" role="status"></p><div id="setup-content" class="stack"></div>
+          <div class="actions"><button id="setup-back" type="button" class="btn">上一步</button> <button id="setup-refresh" type="button" class="btn">重新確認</button> <button id="setup-next" type="button" class="btn">下一步</button></div>
+        </section>
+
+        <section class="card stack"><h3>可用整合</h3><p class="hint">搜尋並開始新增整合；支援基本表單、步驟選單、外部授權與多筆文字。其他複雜欄位仍待接入。</p><button id="handlers-refresh" class="btn" type="button">讀取可用整合</button><label for="handlers-search">搜尋整合</label><input id="handlers-search" type="search" autocomplete="off" placeholder="輸入整合名稱"><p id="handlers-status" role="status">尚未讀取。</p><div id="handlers-list" class="stack"></div></section>
+        <section id="integration-flow-panel" class="card stack" hidden><h3>整合設定</h3><p id="integration-flow-status" role="status"></p><div id="integration-flow-content"></div></section>
+        <section class="card stack"><h3>已安裝整合</h3><p class="hint">重新載入會暫時中斷該整合的連線，請確認目前沒有使用中的操作。</p><button id="integrations-refresh" class="btn" type="button">重新讀取整合</button><label for="integrations-search">搜尋已安裝整合</label><input id="integrations-search" type="search" autocomplete="off" placeholder="輸入名稱或識別名稱"><p id="integrations-status" role="status">尚未讀取。</p><div id="integrations-list" class="stack"></div></section>
+        <section class="card stack"><h3>服務狀態</h3><p id="settings-status" role="status">尚未讀取。</p><dl id="settings-values"></dl><button id="settings-refresh" type="button" class="btn">重新讀取</button><p class="hint">目前由既有服務執行燈光、排程、帳本及聊天。模型與整合設定仍沿用原設定。</p></section>
+      </section>
+      <section id="page-conversations" class="app-page stack" data-page="conversations" aria-labelledby="page-title-conversations" hidden>
+        <header class="page-heading"><p class="eyebrow">MiSound / 06</p><h2 class="page-title" id="page-title-conversations" tabindex="-1">留下聊過的片刻</h2><p class="page-description">回顧音響對話文字，管理保留的紀錄。</p></header>
+      <mipod-conversations></mipod-conversations>
+      </section>
+      </div>
+
+    </div>
+  </main>
+
+  <dialog id="edit-dialog" class="dialog" aria-labelledby="edit-title">
+    <form id="edit-form" novalidate>
+      <div class="dialog-body stack">
+        <h2 id="edit-title">編輯設備</h2>
+        <p class="hint">設備 ID：<code id="edit-id"></code></p>
+        <div class="field">
+          <label for="edit-name">設備名稱</label>
+          <input id="edit-name" name="name" type="text" autocomplete="off" spellcheck="false" aria-describedby="edit-error">
+        </div>
+        <div class="field">
+          <label for="edit-type">類型</label>
+          <select id="edit-type" name="type" aria-describedby="edit-error">
+            <option value="speaker">喇叭</option>
+            <option value="light">燈光</option>
+            <option value="other">其他</option>
+          </select>
+        </div>
+        <p id="edit-error" class="msg msg-error" role="alert"></p>
+        <section id="edit-conflict" class="conflict stack" tabindex="-1" aria-labelledby="edit-conflict-title" hidden>
+          <h3 id="edit-conflict-title"></h3>
+          <p id="edit-conflict-text"></p>
+          <dl id="edit-conflict-data" class="data-list"></dl>
+          <div class="button-row">
+            <button type="button" id="edit-conflict-retry" class="btn btn-primary">以最新版本重試儲存</button>
+            <button type="button" id="edit-conflict-adopt" class="btn">放棄我的修改，改用最新資料</button>
+            <button type="button" id="edit-gone-close" class="btn" hidden>關閉並重新整理清單</button>
+          </div>
+        </section>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="edit-cancel" class="btn">取消</button>
+        <button type="submit" id="edit-save" class="btn btn-primary">儲存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog" class="dialog" aria-labelledby="delete-title" aria-describedby="delete-text">
+    <div class="dialog-body stack">
+      <h2 id="delete-title">刪除設備紀錄？</h2>
+      <p id="delete-text"></p>
+      <p id="delete-error" class="msg msg-error" role="alert"></p>
+      <section id="delete-conflict" class="conflict stack" tabindex="-1" aria-labelledby="delete-conflict-title" hidden>
+        <h3 id="delete-conflict-title">此設備在您確認前已被修改</h3>
+        <p id="delete-conflict-text"></p>
+        <dl id="delete-conflict-data" class="data-list"></dl>
+      </section>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="delete-cancel" class="btn">取消</button>
+      <button type="button" id="delete-confirm" class="btn btn-danger">刪除</button>
+    </div>
+  </dialog>
+</body>
+</html>

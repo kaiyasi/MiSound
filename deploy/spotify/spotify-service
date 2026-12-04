@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+USE_PROCD=1
+START=99
+STOP=10
+
+start_service() {
+    procd_open_instance
+    procd_set_param command /data/mipod/spotify/run.sh
+    # Login expiration must not generate a loop of new authorization requests.
+    # Register respawn only after a reusable Spotify session exists.
+    if [ -s /data/mipod/spotify/state/credentials.json ]; then
+        procd_set_param respawn 3600 15 5
+    fi
+    procd_close_instance
+}
