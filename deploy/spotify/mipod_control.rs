@@ -32,7 +32,7 @@ fn local_activity_event(event: &PlayerEvent) -> Option<&'static str> {
 pub async fn start(player: Arc<Player>) -> Connection {
     let connection: Connection = Arc::new(RwLock::new(None));
     let status = Arc::new(RwLock::new(
-        json!({"playing":false,"paused":false,"local_activity":"unknown","current":null,"shuffle":null,"repeat":false,"repeat_track":false,"native_queue":null}),
+        json!({"playing":false,"paused":false,"local_activity":"inactive","current":null,"shuffle":null,"repeat":false,"repeat_track":false,"native_queue":null}),
     ));
     let mut events = player.get_player_event_channel();
     let state = status.clone();
@@ -67,7 +67,8 @@ pub async fn start(player: Arc<Player>) -> Connection {
                 PlayerEvent::SessionConnected { .. } | PlayerEvent::SessionDisconnected { .. } => {
                     s["native_queue"] = Value::Null;
                     s["shuffle"] = Value::Null;
-                    s["local_activity"] = json!("unknown");
+                    // Display state resets; local_activity does not, because a
+                    // reconnect neither opens nor closes the speaker output.
                     s["playing"] = json!(false);
                     s["paused"] = json!(false);
                 }

@@ -671,13 +671,18 @@
       const d = body ? await api("POST", "/api/ambient", body) : await api("GET", "/api/ambient");
       if (d.ok !== true || !d.state) throw new Error("bad");
       ambient = d.state;
-      $("ambient-note").textContent = ambient.asset ? "正在播放" + AMBIENT[ambient.asset] + "。" : "環境音已停止。";
+      const left = Number.isInteger(ambient.ends_in_s) ? ambient.ends_in_s : null;
+      const until = left === null ? "" : left === 0 ? "，正在淡出" : "，約 " + Math.max(1, Math.round(left / 60)) + " 分鐘後停止";
+      $("ambient-note").textContent = ambient.asset ? "正在播放" + AMBIENT[ambient.asset] + until + "。" : "環境音已停止。";
     } catch (e) { ambient = null; fail(e, $("ambient-note"), body ? "操作結果未確認，請稍後再看。" : "環境音目前無法使用。"); }
     document.querySelectorAll("[data-asset]").forEach((b) => { b.disabled = !ambient; b.setAttribute("aria-pressed", String(!!ambient && ambient.asset === b.dataset.asset)); });
     $("ambient-stop").disabled = !ambient || !ambient.asset;
     $("ambient-volume").disabled = !ambient || !ambient.asset;
   }
-  document.querySelectorAll("[data-asset]").forEach((b) => b.addEventListener("click", () => ambientCall({ action: "start", asset: b.dataset.asset })));
+  document.querySelectorAll("[data-asset]").forEach((b) => b.addEventListener("click", () => {
+    const minutes = Number($("ambient-timer").value);
+    ambientCall(minutes ? { action: "start", asset: b.dataset.asset, minutes } : { action: "start", asset: b.dataset.asset });
+  }));
   $("ambient-stop").addEventListener("click", () => ambientCall({ action: "stop" }));
   $("ambient-volume").addEventListener("input", () => { $("ambient-volume-value").textContent = $("ambient-volume").value + "%"; });
   $("ambient-volume").addEventListener("change", () => {

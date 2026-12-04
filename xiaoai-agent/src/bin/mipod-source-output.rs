@@ -240,6 +240,13 @@ async fn supervise(
     };
     // A failed termination must keep the grant held; no release on this path.
     terminate(&mut child).await?;
+    if start_gate {
+        // The output is gone, but librespot keeps writing into the pipe we
+        // inherited. Close it so the write fails and the player pauses itself
+        // (emitting Paused) instead of blocking while release is confirmed.
+        unsafe extern "C" { fn close(fd: i32) -> i32; }
+        unsafe { close(0); }
+    }
     journal.output(false)?;
     release(&reservation, socket, interval, &mut journal).await?;
     result

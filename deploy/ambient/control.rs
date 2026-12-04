@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 fn state<B:Backend>(owner:&Owner<B>,instance:&str)->Value {
     let (generation,asset)=owner.state();
     let asset=asset.map(|v|match v{Asset::White=>"white",Asset::Soft=>"soft",Asset::Deep=>"deep"});
-    json!({"instance":instance,"generation":generation,"asset":asset})
+    json!({"instance":instance,"generation":generation,"asset":asset,"ends_in_s":owner.remaining(std::time::Instant::now())})
 }
 pub fn dispatch<B:Backend>(owner:&mut Owner<B>,instance:&str,request:Value)->Value {
     let result=(||->Result<Option<u64>,String>{
@@ -14,7 +14,7 @@ pub fn dispatch<B:Backend>(owner:&mut Owner<B>,instance:&str,request:Value)->Val
         let action=request["action"].as_str().ok_or("invalid action")?;
         let allowed:&[&str]=match action{
             "status"|"stop"|"preempt"=>&["action"],
-            "start"=>&["action","asset"],
+            "start"=>if object.contains_key("minutes"){&["action","asset","minutes"]}else{&["action","asset"]},
             "reserve"=>&["action","source","request_id"],
             "delegate_spotify"|"cancel_spotify_acquisition"=>&["action","instance","ticket","request_id"],
             "release"|"check"|"close_delegation"=>&["action","source","instance","ticket"],
@@ -60,7 +60,8 @@ pub fn dispatch<B:Backend>(owner:&mut Owner<B>,instance:&str,request:Value)->Val
             "preempt"=>owner.before_other_output(),
             "start"=>{
                 let asset=match request["asset"].as_str(){Some("white")=>Asset::White,Some("soft")=>Asset::Soft,Some("deep")=>Asset::Deep,_=>return Err("invalid asset".into())};
-                owner.start(asset).map(|_|())
+                let minutes=match request.get("minutes"){None=>None,Some(v)=>Some(v.as_u64().filter(|m|(1..=720).contains(m)).ok_or("invalid minutes")? as u32)};
+                owner.start_timed(asset,minutes,std::time::Instant::now()).map(|_|())
             },
             "volume"=>{
                 if request["instance"].as_str()!=Some(instance){return Err("stale instance".into());}

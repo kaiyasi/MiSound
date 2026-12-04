@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from alarm_payload import normalize_alarm
 from native_status import reconcile as reconcile_native
 from mipod_core.queue_snapshot import queue_snapshot, normalize_queue_edit
+from mipod_core.ambient import normalize_ambient, ambient_snapshot
 from native_control import operate as native_operate
 
 TOKEN = ''
@@ -88,6 +89,39 @@ def native_work(action):
         lock.release()
 
 PLAYLIST_URI = re.compile(r'spotify:playlist:[A-Za-z0-9]{22}\Z')
+
+def ambient_request(payload=None):
+    command = normalize_ambient({'action': 'status'} if payload is None else payload)
+    root = pathlib.Path(os.environ.get('MIPOD_STEREO_ROOT', '/app'))
+    remote = '/data/mipod/ambient/mipod-ambient request ' + shlex.quote(json.dumps(command))
+    # Starting over Spotify pauses it and reports Reserved until its output
+    # supervisor has closed the sink; retry briefly so one click is enough.
+    for attempt in range(6):
+        result = subprocess.run([str(root / 'deploy/cloudflared/ssh-speaker-1.sh'), remote],
+                                capture_output=True, text=True, timeout=65)
+        if command['action'] != 'start' or attempt == 5:
+            break
+        try:
+            if json.loads(result.stdout).get('error') != 'Reserved':
+                break
+        except ValueError:
+            break
+        time.sleep(1.5)
+    # The CLI exits nonzero for a confirmed negative reply too. Preserve its
+    # observed state, but never treat a nonzero successful reply as confirmed.
+    snapshot = ambient_snapshot(json.loads(result.stdout))
+    if result.returncode and snapshot['ok']:
+        raise RuntimeError('ambient unavailable')
+    if snapshot['ok']:
+        observed = snapshot['state']
+        if command['action'] == 'stop' and observed['asset'] is not None:
+            raise ValueError('unconfirmed stop')
+        if command['action'] == 'start' and observed['asset'] != command['asset']:
+            raise ValueError('unconfirmed start')
+        if command['action'] == 'volume' and (observed['asset'] is None or any(
+                observed[key] != command[key] for key in ('instance', 'generation'))):
+            raise ValueError('stale volume acknowledgement')
+    return (200 if snapshot['ok'] else 503), snapshot
 
 def player_raw(action, request=None):
     request = request or {'action': action}
@@ -300,6 +334,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(code, data)
             except Exception: return self.respond(503, {'error': 'queue_unavailable'})
             finally: lock.release()
+        if self.path == '/ambient':
+            # Queue behind the volume poll instead of failing fast.
+            if not lock.acquire(timeout=8): return self.respond(409, {'error': 'operation_in_progress'})
+            try:
+                code, data = ambient_request()
+                return self.respond(code, data)
+            except Exception: return self.respond(503, {'error': 'ambient_unavailable'})
+            finally: lock.release()
         if self.path=='/player':
             if not lock.acquire(timeout=8): return self.respond(409,{'error':'operation_in_progress'})
             try: return self.respond(200,player())
@@ -310,6 +352,19 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200,data)
     def do_POST(self):
         if not self.authorized(): return self.respond(401,{'error':'unauthorized'})
+        if self.path == '/ambient':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 1024: raise ValueError()
+                payload = normalize_ambient(json.loads(self.rfile.read(length)))
+                if payload['action'] == 'status': raise ValueError()
+            except (ValueError, TypeError): return self.respond(400, {'error': 'invalid_request'})
+            if not lock.acquire(timeout=20): return self.respond(409, {'error': 'operation_in_progress'})
+            try:
+                code, data = ambient_request(payload)
+                return self.respond(code, data)
+            except Exception: return self.respond(503, {'error': 'ambient_unavailable'})
+            finally: lock.release()
         if self.path == '/music-queue':
             try:
                 length = int(self.headers.get('Content-Length', '0'))

@@ -39,6 +39,9 @@ pub trait Backend {
     fn alive(&mut self, player: &mut Self::Player) -> bool;
     fn set_volume(&mut self, volume: u8) -> Result<(), Error>;
     fn volume(&mut self) -> Result<u8, Error>;
+    /// Pause between observations while a stopped source settles (Bluetooth
+    /// disconnect and Spotify pause take a moment to show up).
+    fn settle(&mut self) {}
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputSource { Spotify, Bluetooth, Alarm }
@@ -55,10 +58,15 @@ pub struct Owner<B: Backend> {
     delegated_spotify: Option<(u64, String)>,
     released_delegation: Option<(u64, String)>,
     delegation_closed: bool,
+    /// Sleep timer: when to begin fading out, and the fade in progress.
+    deadline: Option<std::time::Instant>,
+    fade: Option<(std::time::Instant, u8)>,
 }
+/// How long the sleep-timer fade-out lasts before playback stops.
+pub const FADE: std::time::Duration = std::time::Duration::from_secs(10);
 impl<B: Backend> Owner<B> {
     pub fn new(backend: B) -> Self {
-        Self { backend, player: None, asset: None, generation: 0, reservation: None, released: None, reservation_request: None, released_request: None, delegated_spotify: None, released_delegation: None, delegation_closed: false }
+        Self { backend, player: None, asset: None, generation: 0, reservation: None, released: None, reservation_request: None, released_request: None, delegated_spotify: None, released_delegation: None, delegation_closed: false, deadline: None, fade: None }
     }
     pub fn state(&self) -> (u64, Option<Asset>) { (self.generation, self.asset) }
     fn revoke(&mut self) -> Result<(), Error> {
@@ -68,6 +76,9 @@ impl<B: Backend> Owner<B> {
         if let Some(player) = &mut self.player { self.backend.terminate(player)?; }
         self.player = None;
         self.asset = None;
+        self.deadline = None;
+        // A fade lowered the shared speaker volume; put it back once output is gone.
+        if let Some((_, original)) = self.fade.take() { let _ = self.backend.set_volume(original); }
         Ok(())
     }
     pub fn stop(&mut self) -> Result<(), Error> { self.revoke() }
@@ -190,7 +201,15 @@ impl<B: Backend> Owner<B> {
         Ok(())
     }
     pub fn start(&mut self, asset: Asset) -> Result<u64, Error> {
-        if self.reservation.is_some() { return Err(Error::Reserved); }
+        if let Some((source, _)) = self.reservation {
+            // A user switch away from Spotify: ask it to pause. Its output
+            // supervisor releases the ticket once the sink has closed, and the
+            // caller retries; this command never waits inside the serial loop.
+            if source == OutputSource::Spotify && self.delegated_spotify.is_none() {
+                self.backend.stop_source(Source::Spotify)?;
+            }
+            return Err(Error::Reserved);
+        }
         let initial = self.backend.observe();
         if !initial.known() { self.revoke()?; return Err(Error::Unknown); }
         if initial.alarm == Activity::Active { self.revoke()?; return Err(Error::AlarmActive); }
@@ -198,8 +217,15 @@ impl<B: Backend> Owner<B> {
         for (source, activity) in [(Source::Spotify,initial.spotify),(Source::Bluetooth,initial.bluetooth)] {
             if activity == Activity::Active { self.backend.stop_source(source)?; }
         }
-        // Acknowledging a pause is not evidence that audio has stopped.
-        if !self.backend.observe().ready() { return Err(Error::Unconfirmed); }
+        // Acknowledging a pause is not evidence that audio has stopped: wait for
+        // the observation itself to report both sources idle, within a bound.
+        let mut ready = self.backend.observe().ready();
+        for _ in 0..10 {
+            if ready { break; }
+            self.backend.settle();
+            ready = self.backend.observe().ready();
+        }
+        if !ready { return Err(Error::Unconfirmed); }
         let player = self.backend.launch(asset)?;
         self.player = Some(player);
         self.asset = Some(asset);
@@ -211,6 +237,37 @@ impl<B: Backend> Owner<B> {
         self.monitor()?;
         if self.player.is_none() { return Err(Error::Output); }
         Ok(self.generation)
+    }
+    /// Start with an optional sleep timer in minutes (1..=720).
+    pub fn start_timed(&mut self, asset: Asset, minutes: Option<u32>, now: std::time::Instant) -> Result<u64, Error> {
+        if minutes.is_some_and(|m| m == 0 || m > 720) { return Err(Error::InvalidVolume); }
+        let generation = self.start(asset)?;
+        self.deadline = minutes.map(|m| now + std::time::Duration::from_secs(u64::from(m) * 60));
+        Ok(generation)
+    }
+    /// Seconds until the timer starts fading, or None without a timer.
+    pub fn remaining(&self, now: std::time::Instant) -> Option<u64> {
+        if self.fade.is_some() { return Some(0); }
+        self.deadline.map(|d| d.saturating_duration_since(now).as_secs())
+    }
+    /// Periodic work: source monitoring plus the sleep-timer fade.
+    pub fn tick(&mut self, now: std::time::Instant) -> Result<(), Error> {
+        self.monitor()?;
+        if self.player.is_none() { return Ok(()); }
+        match (self.deadline, self.fade) {
+            (Some(deadline), None) if now >= deadline => {
+                let original = self.backend.volume()?;
+                self.fade = Some((now, original));
+            }
+            _ => {}
+        }
+        if let Some((started, original)) = self.fade {
+            let elapsed = now.saturating_duration_since(started);
+            if elapsed >= FADE { return self.revoke(); }
+            let left = 1.0 - elapsed.as_secs_f64() / FADE.as_secs_f64();
+            self.backend.set_volume((f64::from(original) * left).round() as u8)?;
+        }
+        Ok(())
     }
     pub fn monitor(&mut self) -> Result<(), Error> {
         if self.player.is_none() { return Ok(()); }
@@ -278,6 +335,27 @@ mod tests {
         assert_eq!(owner.set_volume(generation,50),Err(Error::Stale));
     }
     #[test]
+    fn start_over_spotify_pauses_it_and_asks_for_retry() {
+        let mut owner=Owner::new(Fake::default());
+        let ticket=owner.reserve(OutputSource::Spotify).unwrap();
+        assert_eq!(owner.start(Asset::Soft),Err(Error::Reserved));
+        assert!(owner.backend.events.contains(&"stop:Spotify".to_string()));
+        owner.release(OutputSource::Spotify,ticket).unwrap();
+        assert!(owner.start(Asset::Soft).is_ok());
+        let alarm=Owner::new(Fake::default()).reserve(OutputSource::Alarm);
+        assert!(alarm.is_ok());
+    }
+    #[test]
+    fn launch_waits_for_a_slow_disconnect_to_show_idle() {
+        // Bluetooth still reports connected for two observations after disconnect.
+        let busy=Observation{bluetooth:Activity::Active,..QUIET};
+        let mut fake=Fake{last:busy,pause_effective:false,..Fake::default()};
+        fake.observations=VecDeque::from([busy,busy,busy,QUIET]);
+        let mut owner=Owner::new(fake);
+        assert!(owner.start(Asset::Deep).is_ok());
+        assert_eq!(owner.backend.events,vec!["stop:Bluetooth","launch:Deep"]);
+    }
+    #[test]
     fn unknown_alarm_or_unconfirmed_pause_never_launches() {
         for activity in [Activity::Unknown,Activity::Active] {
             let mut owner=Owner::new(Fake{last:Observation{alarm:activity,..QUIET},..Fake::default()});
@@ -299,6 +377,24 @@ mod tests {
         owner.before_other_output().unwrap();
         assert_eq!(owner.set_volume(generation,20),Err(Error::Stale));
         assert_eq!(owner.state().1,None);
+    }
+    #[test]
+    fn sleep_timer_fades_then_stops_and_restores_volume() {
+        let start = std::time::Instant::now();
+        let mut owner = Owner::new(Fake { volume: 40, ..Fake::default() });
+        owner.start_timed(Asset::Soft, Some(30), start).unwrap();
+        assert_eq!(owner.remaining(start), Some(1800));
+        owner.tick(start + std::time::Duration::from_secs(1799)).unwrap();
+        assert!(owner.state().1.is_some());
+        let fade = start + std::time::Duration::from_secs(1800);
+        owner.tick(fade).unwrap();
+        owner.tick(fade + std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(owner.backend.volume, 20);
+        owner.tick(fade + FADE).unwrap();
+        assert!(owner.state().1.is_none());
+        assert_eq!(owner.backend.volume, 40, "volume restored after the fade");
+        assert_eq!(owner.remaining(fade + FADE), None);
+        assert!(owner.start_timed(Asset::Soft, Some(0), start).is_err());
     }
     #[test]
     fn failed_termination_retains_handle_and_forbids_second_output() {

@@ -46,6 +46,8 @@ from .http_auth import (
     private_response_headers,
 )
 from .schema import initialize_database
+from .ambient import normalize_ambient
+from .stereo import request_ambient
 from .stereo import request_stereo, request_player, request_service
 from .music import music, normalize_music
 from .queue_snapshot import normalize_queue_edit
@@ -964,6 +966,25 @@ class _CoreRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(code, result)
                 return
 
+            if path == "/api/ambient" and method in {"GET", "POST"}:
+                if urlsplit(self.path).query:
+                    raise HttpAuthError(400, "invalid_request")
+                if method == "GET":
+                    self.server.auth.get_session(connection, token)
+                    code, result = request_ambient()
+                else:
+                    self.server.auth.authorize_write(connection, token, csrf, origin)
+                    body, _ = self._read_bounded_body()
+                    try:
+                        payload = normalize_ambient(json.loads(body))
+                        if payload["action"] == "status":
+                            raise ValueError()
+                    except (ValueError, TypeError):
+                        raise HttpAuthError(400, "invalid_request")
+                    code, result = request_ambient(payload)
+                self._send_json(code, result)
+                return
+
             if path in {"/api/stereo", "/api/player"} and method in {"GET", "POST"}:
                 service = request_stereo if path == "/api/stereo" else request_player
                 actions = {"enable", "disable", "swap", "reconcile"} if path == "/api/stereo" else {"pause", "resume", "previous", "next"}
@@ -1127,6 +1148,7 @@ class _CoreRequestHandler(BaseHTTPRequestHandler):
             "/api/stereo",
             "/api/native-stereo",
             "/api/player",
+            "/api/ambient",
             "/api/speaker",
             "/api/nightmode",
             "/api/music",
@@ -1176,7 +1198,7 @@ class _CoreRequestHandler(BaseHTTPRequestHandler):
             return "GET, DELETE"
         if path == "/api/ledger":
             return "GET, POST"
-        if path in {"/api/stereo", "/api/native-stereo", "/api/player", "/api/alarms", "/api/lights", "/api/schedules", "/api/speaker", "/api/nightmode"}:
+        if path in {"/api/stereo", "/api/native-stereo", "/api/player", "/api/ambient", "/api/alarms", "/api/lights", "/api/schedules", "/api/speaker", "/api/nightmode"}:
             return "GET, POST"
         if path == "/api/session":
             return "GET"

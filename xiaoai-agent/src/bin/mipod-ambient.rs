@@ -47,7 +47,7 @@ async fn serve()->Result<(),Box<dyn std::error::Error>> {
         tokio::select! {
             _=termination.recv()=>break,
             _=interrupt.recv()=>break,
-            _=timer.tick()=>{let _=owner.monitor();},
+            _=timer.tick()=>{let _=owner.tick(Instant::now());},
             incoming=listener.accept()=>{
                 let (mut stream,_)=incoming?;
                 if stream.peer_cred()?.uid()!=unsafe{geteuid()}{continue;}
@@ -193,6 +193,7 @@ impl Backend for Local {
         }
     }
     fn alive(&mut self,player:&mut Child)->bool{matches!(player.try_wait(),Ok(None))}
+    fn settle(&mut self){std::thread::sleep(Duration::from_millis(300));}
     fn set_volume(&mut self,volume:u8)->Result<(),Error>{native("mediaplayer","player_set_volume",json!({"volume":volume,"tts_silence":true}))?;Ok(())}
     fn volume(&mut self)->Result<u8,Error>{
         native("mediaplayer","player_get_play_status",json!({}))?["info"]["volume"].as_u64()

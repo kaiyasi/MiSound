@@ -7,7 +7,7 @@
   <title>MiSound</title>
   <link rel="stylesheet" href="/assets/v2/fonts.css?v=1">
   <link rel="stylesheet" href="/assets/v2/app.css?v=17">
-  <script src="/assets/v2/app.js?v=13" defer></script>
+  <script src="/assets/v2/app.js?v=14" defer></script>
 </head>
 <body>
   <div class="ambient" aria-hidden="true"></div>
@@ -201,9 +201,9 @@
           </div>
           <div class="field-row">
             <label for="ambient-timer">播多久</label>
-            <select id="ambient-timer" disabled aria-describedby="timer-note"><option>不關</option><option>30 分鐘</option><option>1 小時</option></select>
+            <select id="ambient-timer" aria-describedby="timer-note"><option value="">不關</option><option value="30">30 分鐘</option><option value="60" selected>1 小時</option><option value="120">2 小時</option></select>
           </div>
-          <p class="note" id="timer-note">定時關閉需要後端支援，之後接上。</p>
+          <p class="note" id="timer-note">時間到會在 10 秒內淡出後停止，音量恢復原狀。選好再按素材開始。</p>
           <div class="volume">
             <label class="mono-label" for="ambient-volume">音量</label>
             <input id="ambient-volume" type="range" min="0" max="100" value="30" disabled>
