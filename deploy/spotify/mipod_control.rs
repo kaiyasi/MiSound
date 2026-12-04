@@ -29,7 +29,12 @@ fn local_activity_event(event: &PlayerEvent) -> Option<&'static str> {
     }
 }
 
+// Local player handle: pause must stop audio even when Spotify Connect has
+// lost its session state (SESSION_DELETED) while the player keeps playing.
+static LOCAL_PLAYER: std::sync::OnceLock<Arc<Player>> = std::sync::OnceLock::new();
+
 pub async fn start(player: Arc<Player>) -> Connection {
+    let _ = LOCAL_PLAYER.set(player.clone());
     let connection: Connection = Arc::new(RwLock::new(None));
     let status = Arc::new(RwLock::new(
         json!({"playing":false,"paused":false,"local_activity":"inactive","current":null,"shuffle":null,"repeat":false,"repeat_track":false,"native_queue":null}),
@@ -658,7 +663,9 @@ async fn command(
             Ok(json!({"accepted":true}))
         }
         "pause" | "stop" => {
-            spirc.pause().map_err(maperr)?;
+            let remote = spirc.pause().map_err(maperr);
+            if let Some(player) = LOCAL_PLAYER.get() { player.pause(); }
+            remote?;
             Ok(json!({"paused":true}))
         }
         "resume" => {
